@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Legacy Club App</title>
+<meta name="theme-color" content="#0A0A0B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Legacy">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="views.css">
+<style>
+:root{color-scheme:light dark;
+--cb:#9BCBEB;--cb2:#B9D9EB;--cbsoft:light-dark(#EAF4FB,#16242e);--cbink:light-dark(#1E5F8C,#9BCBEB);
+--bg:light-dark(#F5F7F9,#0C0E10);--card:light-dark(#FFFFFF,#15181B);--ink:light-dark(#0B0C0D,#F1F3F5);--mute:light-dark(#5B6470,#9AA4AE);
+--line:light-dark(#E2E6EA,#262B30);--black:#0A0A0B;--red:#C8102E;--ok:#2E7D4F}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,h4{font-family:"Barlow Condensed",Inter,sans-serif;font-weight:700;line-height:1.05;margin:0;letter-spacing:.01em}
+a{color:var(--cbink)}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{font-size:16px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%}
+textarea{resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--cb);outline-offset:2px}
+pre,.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;font-size:14px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--cb)}
+.btn.pri{background:var(--black);color:#fff;border-color:var(--black)}
+.btn.pri:hover{background:#1E2124}
+:root[data-theme=dark] .btn.pri,.dk .btn.pri{background:var(--cb);color:#000;border-color:var(--cb)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .btn.pri{background:var(--cb);color:#000;border-color:var(--cb)}}
+.btn.blue{background:var(--cb);border-color:var(--cb);color:#000}
+.btn.ghost{background:transparent;border-color:transparent}
+.btn.danger{color:var(--red)}
+.btn.sm{min-height:34px;padding:0 10px;font-size:13px}
+.btn.icon{width:40px;padding:0}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12.5px;font-weight:600;background:var(--cbsoft);color:var(--cbink);border:1px solid transparent;white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+button.chip{cursor:pointer;min-height:34px;padding:0 13px;font-size:13.5px}
+button.chip.on{background:var(--black);color:#fff}
+.mute{color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.sp{flex:1}
+label.f{display:grid;gap:5px;font-size:13px;font-weight:600;color:var(--mute)}
+label.f>span{color:var(--mute)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.empty{padding:36px 20px;text-align:center;border:1.5px dashed var(--line);border-radius:14px;color:var(--mute)}
+.empty h3{color:var(--ink);font-size:24px;margin-bottom:6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+
+<style>
+#top{background:var(--black);color:#fff;position:sticky;top:0;z-index:30}
+#top .in{max-width:1240px;margin:0 auto;padding:10px 16px;display:flex;align-items:center;gap:14px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:#fff}
+.brand img{height:38px;width:auto}
+.brand b{font:800 25px/1 "Barlow Condensed",sans-serif;letter-spacing:.06em}
+.brand small{display:block;font:600 11px/1.2 Inter,sans-serif;color:var(--cb);letter-spacing:.02em}
+#nav{display:flex;gap:2px;margin-left:12px}
+#nav a{color:#C9D1D8;text-decoration:none;font-weight:600;font-size:14px;padding:10px 12px;border-radius:8px}
+#nav a:hover{color:#fff;background:#1B1E21}
+#nav a[aria-current=page]{color:#000;background:var(--cb)}
+#top select{background:#17191C;border-color:#2B3035;color:#fff;width:auto;max-width:190px;padding:7px 10px;font-size:14px}
+#who{display:flex;align-items:center;gap:8px}
+#who .role{font-size:12px;font-weight:700;padding:4px 9px;border-radius:99px;background:#1F2327;color:var(--cb)}
+#top .btn{background:#17191C;border-color:#2B3035;color:#fff}
+#banner{display:none;background:var(--cb);color:#000;font-size:13.5px}
+#banner .in{max-width:1240px;margin:0 auto;padding:7px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#banner button{background:rgba(0,0,0,.08);border:0;border-radius:6px;padding:4px 10px;font-weight:600;cursor:pointer}
+#banner button.on{background:#000;color:#fff}
+#tabbar{display:none}
+@media(max-width:900px){
+ #nav{display:none}
+ #tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;bottom:0;left:0;right:0;z-index:30;background:var(--black);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+ #tabbar a{color:#C9D1D8;text-decoration:none;font-size:11.5px;font-weight:600;text-align:center;padding:8px 2px;border-radius:8px;display:grid;gap:3px;justify-items:center}
+ #tabbar a[aria-current=page]{color:#000;background:var(--cb)}
+ #tabbar svg{width:20px;height:20px}
+ body{padding-bottom:72px}
+ .brand small{display:none}
+ #who .role{display:none}
+}
+@media(max-width:520px){#top .in{gap:8px}.brand b{font-size:21px}#top select{max-width:130px}}
+</style>
+<header id="top"><div class="in">
+ <a class="brand" href="#plan"><img src="logo-cb.png" alt="Legacy running man logo"><span><b id="clubName">LEGACY</b><small>Baseball · Brighton, MI</small></span></a>
+ <nav id="nav" aria-label="Main"></nav>
+ <span class="sp"></span>
+ <div id="who"></div>
+</div></header>
+<div id="banner"><div class="in" id="bannerIn"></div></div>
+
+<style>
+main{max-width:1240px;margin:0 auto;padding:22px 16px 60px}
+.vh{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.vh h1{font-size:44px;text-transform:uppercase}
+.vh p{margin:4px 0 0;color:var(--mute)}
+.sub{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:18px;overflow-x:auto}
+.sub button{background:none;border:0;border-bottom:3px solid transparent;padding:10px 14px;font-weight:600;color:var(--mute);cursor:pointer;white-space:nowrap}
+.sub button.on{color:var(--ink);border-color:var(--cb)}
+@media(max-width:600px){.vh h1{font-size:34px}main{padding-top:16px}}
+</style>
+<style>
+#gate{display:none}
+body.gated #gate{display:flex;min-height:100vh;min-height:100dvh;align-items:center;justify-content:center;padding:24px 16px calc(24px + env(safe-area-inset-bottom));background:var(--black)}
+body.gated #top,body.gated #banner,body.gated main,body.gated #tabbar{display:none!important}
+body.gated{padding-bottom:0}
+.gbox{width:min(400px,100%);background:#fff;color:#0B0C0D;border-radius:18px;padding:28px 24px;display:grid;gap:14px;text-align:center;color-scheme:light}
+.gbox .glogo{height:72px;margin:0 auto}
+.gbox h1{font-size:34px;text-transform:uppercase}
+.gbox .mute{color:#5B6470;margin:0}
+.gbox .small{font-size:13px}
+.gform{display:grid;gap:12px;text-align:left}
+.gform input{background:#fff;color:#0B0C0D;border-color:#D5DBE0}
+.gform label.f>span{color:#5B6470}
+.gerr{margin:0;color:var(--red);font-weight:600;font-size:14px}
+.btn.big{min-height:48px;font-size:16px}
+.gbox .btn.pri{background:var(--black);color:#fff;border-color:var(--black)}
+.gbox .btn.ghost{color:#5B6470}
+#top{padding-top:env(safe-area-inset-top)}
+</style>
+<div id="gate"></div>
+<main id="view" tabindex="-1"><p class="mute">Loading…</p></main>
+
+<nav id="tabbar" aria-label="Main"></nav>
+
+<style>
+.ov{position:fixed;inset:0;background:rgba(5,8,10,.55);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:0 12px;overflow-y:auto}
+.ov .box{margin-top:4vh}
+.ov .box{background:var(--card);border-radius:16px;width:min(980px,100%);box-shadow:0 20px 60px rgba(0,0,0,.35);margin-bottom:6vh}
+.ov .box.narrow{width:min(560px,100%)}
+.ov .bh{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--card);border-radius:16px 16px 0 0;z-index:2}
+.ov .bh h2{font-size:28px;text-transform:uppercase}
+.ov .bb{padding:18px}
+.ov .bf{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;padding:14px 18px;border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--card);border-radius:0 0 16px 16px}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--black);color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;font-size:14px;z-index:80;display:none;max-width:90vw}
+</style>
+<div id="modals"></div>
+<div id="toast" role="status"></div>
+<datalist id="drill-list"></datalist>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
