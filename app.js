@@ -44,8 +44,8 @@ const ICON = {
   link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>'
 };
 const TABS = [['plan','Practice Plan'],['schedule','Schedule'],['drills','Drills'],['resources','Resources'],['help','Help']];
-const CATS = ['Pitching','Hitting','Infield','Outfield','Catching','Baserunning'];
-const FIELDING = ['Infield','Outfield','Catching'];
+const CATS = ['Pitching','Hitting','Infield','Outfield','Catching','Baserunning','Throwing'];
+const FIELDING = ['Infield','Outfield','Catching','Throwing'];
 const RES_CATS = [['Throwing programs','arm'],['Presentations','slides'],['Documents & handouts','doc'],['Videos','video'],['Forms & links','link']];
 const EV_TYPES = [['practice','Practice'],['game','Game'],['tournament','Tournament'],['other','Other / off day']];
 const GROUP_OPTS = ['Dome','Infield','Outfield','Cage 1','Cage 2','Cage 3'];
@@ -115,7 +115,7 @@ function workEditor(g, gi) {
       ${sel('mix', 'Pitch mix', WORK.mix)}${num('stretch', 'From stretch')}${num('windup', 'From windup')}
       <p class="wsum mute" id="wsum${gi}">${esc(swNote(w))}</p></div>`;
     const T = WORK.tools[w.tool] || {equip: [], wt: []};
-    const drills = S.lib.drills.concat(S.drills).filter(x => x.cat === 'Pitching' && (!T.equip.length || T.equip.includes(x.equip))).map(x => x.name);
+    const drills = allDrills().filter(x => inBand(x) && !isGame(x) && x.cat === 'Pitching' && (!T.equip.length || T.equip.includes(x.equip))).map(x => x.name);
     const txt = (k, ph, list, extra) => `<label class="f"${extra || ''}><span>${ph}</span><input value="${esc(w[k] || '')}" ${list ? `list="${list}"` : ''} data-ed="gw" data-g="${gi}" data-k="${k}" placeholder="${k === 'drill' ? 'Type or pick' : ''}"></label>`;
     return `<div class="ed-work">${sel('pit', 'Pitching', WORK.pit)}${sel('tool', 'Tool', Object.keys(WORK.tools))}
       ${txt('drill', 'Drill', `wdl${gi}`, ' style="flex:2 1 220px;max-width:340px"')}${T.wt.length || w.weight ? txt('weight', 'Weight', `wwt${gi}`) : ''}
@@ -178,7 +178,7 @@ const S = {
   loaded: {}, stale: false, names: {}, demoRole: 'admin', lastLoad: 0,
   ui: {tab:'plan', teamId:null, date:today(), planSub:'today', viewAs:null, prevQ:'',
        y:Y0, m:0, schedTeam:'all', selDay:null,
-       drillMode:'library', drillCat:'All', drillStage:'All', drillQ:'', drillShow:60, fxCat:'Pitching', fxQ:'',
+       drillMode:'library', drillAge:'All', drillKind:'All', showYouth:true, drillCat:'All', drillStage:'All', drillQ:'', drillShow:60, fxCat:'Pitching', fxQ:'',
        resCat:'All', helpQ:''},
   draft: null, club: {view:'teams', teamId:null}
 };
@@ -209,27 +209,51 @@ function curTeam() {
   if (!ts.find(t => t.id === S.ui.teamId)) S.ui.teamId = (ts.find(t => !t.archived) || ts[0])?.id || null;
   return teamById(S.ui.teamId);
 }
+// Age bands: 8U-13U teams only see youth drills; 14U-18U teams see everything, youth items labeled.
+const ageNum = a => { const m = /(\d+)/.exec(a || ''); return m ? +m[1] : null; };
+const teamBand = t => { const n = ageNum(t?.age); return n == null ? null : n <= 13 ? 'youth' : 'older'; };
+const accessBand = () => teamBand((S.draft && teamById(S.draft.teamId)) || curTeam());
+const youthOnly = d => !!d.youth && d.older === false;
+const isGame = d => d.kind === 'game';
+function inBand(d, band = accessBand()) {
+  if (d.custom) return true;
+  if (band === 'youth') return !!d.youth;
+  return S.ui.showYouth || !youthOnly(d);
+}
+function libVisible(d) {
+  if (!inBand(d)) return false;
+  const af = accessBand() === 'youth' ? 'All' : S.ui.drillAge;
+  if (!d.custom && af === 'youth' && !d.youth) return false;
+  if (!d.custom && af === 'older' && youthOnly(d)) return false;
+  if (S.ui.drillKind === 'game' && !isGame(d)) return false;
+  if (S.ui.drillKind === 'drill' && isGame(d)) return false;
+  return true;
+}
+const bandChips = d => `${isGame(d) ? '<span class="chip game">Game</span>' : ''}${youthOnly(d) ? `<span class="chip youth">Youth${d.ages ? ' · ' + esc(d.ages) : ''}</span>` : ''}`;
 function computeRole() {
   if (S.mode === 'demo') { S.role = S.demoRole; S.me = 'demo-' + S.demoRole; return; }
   S.role = S.member?.role === 'admin' ? 'admin' : 'coach';
 }
 
 // ---------- drill library ----------
+function syncLists() { if (S.libReady && accessBand() !== S._dlBand) libIndex(); }
 function libIndex() {
+  S._dlBand = accessBand();
   S.libById = {};
   S.lib.drills.sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat));
   for (const d of S.lib.drills) S.libById[d.id] = d;
   for (const d of S.drills) S.libById[d.id] = {...d, custom: true};
-  const names = new Set([...S.lib.drills, ...S.drills].map(d => d.name));
+  const pool = allDrills().filter(d => inBand(d));
+  const names = new Set(pool.map(d => d.name));
   $('#drill-list').innerHTML = [...names].sort().map(n => `<option value="${esc(n)}">`).join('');
-  const hit = [...S.lib.drills, ...S.drills].filter(d => d.cat === 'Hitting').map(d => d.name);
+  const hit = pool.filter(d => d.cat === 'Hitting' && !isGame(d)).map(d => d.name);
   let dl = '';
   for (const [k, v] of Object.entries(BOX)) if (k !== 'custom') {
     const ws = k === 'warmup' ? S.routines.filter(r => r.type === 'warmup').flatMap(r => (r.items || []).map(i => i.drill)) : [];
     dl += `<datalist id="${v.list}">${[...new Set([...v.sug, ...ws, ...(k === 'warmup' ? [] : hit)])].map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
   }
   for (const c of [...CATS, 'Fielding']) {
-    const ns = [...new Set([...S.drills, ...S.lib.drills].filter(d => c === 'Fielding' ? FIELDING.includes(d.cat) : d.cat === c).map(d => d.name))].sort();
+    const ns = [...new Set(pool.filter(d => c === 'Fielding' ? FIELDING.includes(d.cat) : d.cat === c).map(d => d.name))].sort();
     dl += `<datalist id="dl-cat-${c}">${ns.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
   }
   let host = document.getElementById('box-lists'); if (!host) { host = document.createElement('div'); host.id = 'box-lists'; document.body.appendChild(host); }
@@ -369,6 +393,7 @@ function startDemo() {
   const t1 = 'demo-t1', t2 = 'demo-t2';
   S.teams = [{id:t1, name:'14U Legacy', age:'14U', season:seasonOf(), coachIds:['demo-coach','demo-admin']},
              {id:t2, name:'16U Legacy', age:'16U', season:seasonOf(), coachIds:['demo-admin']},
+             {id:'demo-t10', name:'10U Legacy', age:'10U', season:seasonOf(), coachIds:['demo-coach','demo-admin']},
              {id:'demo-t0', name:'13U Legacy', age:'13U', season:SEASONS[SEASONS.indexOf(seasonOf()) - 1], archived:true, coachIds:['demo-coach','demo-admin']}];
   const nm = [['Jake','Miller','SS, RHP'],['Owen','Brooks','C'],['Ty','Russo','CF'],['Caleb','Nguyen','2B'],['Ryan','Ortiz','RHP, 1B'],['Luke','Hayes','3B'],['Evan','Price','LF, LHP'],['Mason','Cole','RF']];
   S.players = nm.map((n, i) => ({id:'demo-p' + i, first:n[0], last:n[1], positions:n[2], number:String(4 + i * 3), grad:'2031', teamId:t1}))
@@ -409,6 +434,7 @@ function render() {
   const v = $('#view');
   // keep focus and caret in a text field of the main view across re-renders
   const a = document.activeElement, keep = a && v.contains(a) && a.id ? {id: a.id, s: a.selectionStart, e: a.selectionEnd} : null;
+  syncLists();
   v.innerHTML = ({plan: vPlan, schedule: vSchedule, drills: vDrills, resources: vResources, help: vHelp}[tab] || vPlan)();
   if (keep) { const el = document.getElementById(keep.id); if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch {} } }
   const ae = document.activeElement;
@@ -417,7 +443,7 @@ function render() {
 function renderWho() {
   if (S.mode === 'loading' && !S.teams.length) { $('#who').innerHTML = ''; return; }
   const ts = myTeams(); const t = curTeam();
-  const showSel = ts.length > 0 && (S.ui.tab === 'plan' || S.ui.tab === 'schedule');
+  const showSel = ts.length > 0 && (S.ui.tab === 'plan' || S.ui.tab === 'schedule' || S.ui.tab === 'drills');
   $('#who').innerHTML = (showSel ? `<label class="sr" for="teamSel">Team</label><select id="teamSel" data-on="team">${ts.map(x => `<option value="${esc(x.id)}" ${x.id === t?.id ? 'selected' : ''}>${esc(teamLabel(x))}${x.archived ? ' (past)' : ''}</option>`).join('')}</select>` : '')
     + `<span class="role">${isAdmin() ? 'Admin' : 'Coach'}${S.mode === 'demo' ? ' · preview' : ''}</span>`
     + `<button class="btn icon" data-act="club" title="Teams, coaches and your account" aria-label="Teams, coaches and your account">${ICON.gear}</button>`;
@@ -553,6 +579,7 @@ function newDraft(base, teamId, date) {
 function openEditor(d) { if (d.blocks?.[0] && !d.blocks[0].items.length) d.blocks[0].items = [1, 2, 3].map(() => ({id: uid(), drill: '', drillId: '', reps: ''})); S.draft = d; ensureModal('editor', 'wide'); drawEditor(); }
 function drawEditor() {
   const d = S.draft; if (!d) return;
+  syncLists();
   const box = document.querySelector('#m-editor'); if (!box) return;
   const isT = d.mode === 'template', ros = d.teamId ? roster(d.teamId) : [];
   const teams = myTeams().filter(t => isAdmin() || canPlan(t.id));
@@ -708,13 +735,13 @@ function openPicker(target) { const g = S.draft?.groups[target.g]; pick = {q:'',
 function drillMatches(d, q, cat) {
   if (cat !== 'All' && (cat === 'Club drills' ? !d.custom : cat === 'Fielding' ? !FIELDING.includes(d.cat) : d.cat !== cat)) return false;
   if (!q) return true;
-  return norm([d.name, d.cat, d.equip, d.focus, d.what, d.cue, ...(d.faults || []), ...(d.stages || [])].join(' ')).includes(q);
+  return norm([d.name, d.cat, d.equip, d.focus, d.what, d.cue, d.setup, d.skill, d.teaches, ...(d.faults || []), ...(d.stages || [])].join(' ')).includes(q);
 }
 function drawPicker() {
   const box = document.querySelector('#m-picker'); if (!box) return;
-  const q = norm(pick.q), list = allDrills().filter(d => drillMatches(d, q, pick.cat));
+  const q = norm(pick.q), list = allDrills().filter(d => inBand(d) && drillMatches(d, q, pick.cat));
   const chips = ['All', 'Pitching', 'Hitting', 'Fielding', ...FIELDING, 'Baserunning', ...(S.drills.length ? ['Club drills'] : [])].map(c => `<button class="chip ${c === pick.cat ? 'on' : ''}" data-act="pk-cat" data-c="${esc(c)}">${esc(c)}</button>`).join('');
-  const rows = list.slice(0, 80).map(d => `<div class="dayitem"><div style="flex:1;min-width:200px"><b>${esc(d.name)}</b><div class="mute" style="font-size:12.5px">${esc([d.cat, ...(d.stages || []).slice(0, 2)].join(' · '))}${(d.faults || []).length ? ' · Fixes: ' + esc(d.faults.slice(0, 2).join('; ')) : ''}</div></div>
+  const rows = list.slice(0, 80).map(d => `<div class="dayitem"><div style="flex:1;min-width:200px"><b>${esc(d.name)}</b> ${bandChips(d)}<div class="mute" style="font-size:12.5px">${esc([d.cat, ...(d.stages || []).slice(0, 2)].join(' · '))}${(d.faults || []).length ? ' · Fixes: ' + esc(d.faults.slice(0, 2).join('; ')) : ''}</div></div>
     <button class="btn sm" data-act="drill" data-id="${esc(d.id)}">Details</button><button class="btn sm pri" data-act="pk-use" data-id="${esc(d.id)}">Use</button></div>`).join('');
   const results = box.querySelector('#pk-res');
   if (results) { results.innerHTML = rows || '<p class="mute">No drills match.</p>'; box.querySelector('#pk-chips').innerHTML = chips; box.querySelector('#pk-n').textContent = `${list.length} drill${list.length === 1 ? '' : 's'}${list.length > 80 ? ', showing 80. Narrow the search' : ''}`; return; }
@@ -726,9 +753,9 @@ function drillDetail(id) {
   const d = S.libById[id]; if (!d) { toast('That drill is no longer in the library.'); return; }
   ensureModal('drill', 'narrow');
   const url = safeUrl(d.url);
-  const rows = [['What it trains', d.what], ['Key cue', d.cue], ['Focus', d.focus], ['Equipment', d.equip], ['Weight & dose', d.dose], ['Source', d.source], ['Video length', d.length]].filter(x => x[1]);
+  const rows = (isGame(d) ? [['Skill', d.skill], ['Ages', d.ages], ['Setup', d.setup], ['Rules and scoring', d.what], ['What it teaches', d.teaches], ['Source', d.source], ['Video length', d.length]] : [['What it shows', d.what], ['Key cue', d.cue], ['Ages', d.ages || d.youthAges], ['Focus', d.focus], ['Equipment', d.equip], ['Weight & dose', d.dose], ['Source', d.source], ['Video length', d.length]]).filter(x => x[1]);
   document.querySelector('#m-drill').innerHTML = `<div class="bh"><h2 style="font-size:24px">${esc(d.name)}</h2><span class="sp"></span><button class="btn icon ghost" data-act="close" aria-label="Close">${ICON.x}</button></div>
-    <div class="bb" style="display:grid;gap:12px"><div class="chips"><span class="chip cat-${esc(d.cat)}">${esc(d.cat)}</span>${(d.stages || []).map(s => `<span class="chip">${esc(s)}</span>`).join('')}${d.custom ? '<span class="chip">Club drill</span>' : ''}</div>
+    <div class="bb" style="display:grid;gap:12px"><div class="chips"><span class="chip cat-${esc(d.cat)}">${esc(d.cat)}</span>${bandChips(d)}${(d.stages || []).map(s => `<span class="chip">${esc(s)}</span>`).join('')}${d.custom ? '<span class="chip">Club drill</span>' : ''}</div>
     ${(d.faults || []).length ? `<div><b>Fixes</b><ul style="margin:4px 0 0;padding-left:20px">${d.faults.map(f => `<li>${esc(f)}</li>`).join('')}</ul></div>` : ''}
     ${rows.map(([k, v]) => `<div><b>${esc(k)}</b><div>${esc(v)}</div></div>`).join('')}
     ${url ? `<a class="btn pri" href="${esc(url)}" target="_blank" rel="noopener">Watch the video</a>${/abca\.org/i.test(url) ? '<p class="mute" style="margin:0;font-size:13px">ABCA videos are for members: sign in at abca.org first.</p>' : ''}` : ''}
@@ -847,42 +874,56 @@ async function saveEvent(form) {
 // ---------- DRILLS ----------
 function vDrills() {
   const mode = S.ui.drillMode;
-  const head = `<div class="vh"><div><h1>Drills</h1><p>${S.libReady ? `${allDrills().length} drills across pitching, hitting, infield, outfield, catching and baserunning.` : 'Loading the drill library…'}</p></div><span class="sp"></span>
+  const head = `<div class="vh"><div><h1>Drills</h1><p>${S.libReady ? `${allDrills().filter(d => inBand(d) && !isGame(d)).length} drills and ${allDrills().filter(d => inBand(d) && isGame(d)).length} games${accessBand() === 'youth' ? ' for 8U-13U teams' : ''}.` : 'Loading the drill library…'}</p></div><span class="sp"></span>
     ${isEditor() ? `<button class="btn pri" data-act="new-drill">Add a club drill</button>` : ''}</div>
     <div class="sub"><button class="${mode === 'library' ? 'on' : ''}" data-act="dmode" data-k="library">Library</button><button class="${mode === 'faults' ? 'on' : ''}" data-act="dmode" data-k="faults">Fault finder</button></div>`;
   if (S.libErr) return head + `<div class="empty"><h3>The drill library didn't load</h3><p>Reload the app to try again.</p></div>`;
   return head + (mode === 'faults' ? vFaults() : vLibrary());
 }
 function stageOpts(cat) {
-  const s = new Set(); for (const d of allDrills()) if (cat === 'All' || d.cat === cat) for (const x of d.stages || []) s.add(x);
+  const s = new Set(); for (const d of allDrills()) if (libVisible(d) && (cat === 'All' || d.cat === cat)) for (const x of d.stages || []) s.add(x);
   return [...s].sort();
 }
 function vLibrary() {
   const {drillCat: cat, drillStage: st} = S.ui, q = norm(S.ui.drillQ);
   const stages = cat === 'All' || cat === 'Club drills' ? [] : stageOpts(cat);
   if (!stages.includes(st)) S.ui.drillStage = 'All';
-  const list = allDrills().filter(d => drillMatches(d, q, cat) && (S.ui.drillStage === 'All' || (d.stages || []).includes(S.ui.drillStage)));
+  const list = allDrills().filter(d => libVisible(d) && drillMatches(d, q, cat) && (S.ui.drillStage === 'All' || (d.stages || []).includes(S.ui.drillStage)));
   const shown = list.slice(0, S.ui.drillShow);
   return `<div class="dtools"><div class="q"><label class="sr" for="dq">Search drills</label><input id="dq" data-on="dq" placeholder="Search drills, faults or cues, like “casting” or “leaks open”" value="${esc(S.ui.drillQ)}"></div>
-    <div class="chips">${['All', ...CATS, ...(S.drills.length ? ['Club drills'] : [])].map(c => `<button class="chip ${c === cat ? 'on' : ''}" data-act="dcat" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    ${bandTools()}
+    <div class="chips">${['All', ...CATS.filter(c => allDrills().some(d => d.cat === c && libVisible(d))), ...(S.drills.length ? ['Club drills'] : [])].map(c => `<button class="chip ${c === cat ? 'on' : ''}" data-act="dcat" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     ${stages.length ? `<div class="row"><label class="f" style="display:flex;align-items:center;gap:8px"><span>${cat === 'Pitching' ? 'Equipment' : 'Stage'}</span><select id="dstage" data-on="dstage" style="width:auto"><option value="All">All</option>${stages.map(s => `<option ${s === S.ui.drillStage ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label></div>` : ''}
-    <div class="mute" style="font-size:13px">${list.length} drill${list.length === 1 ? '' : 's'}</div></div>
-    <div class="dgrid">${shown.map(d => `<article class="card dc"><div class="chips"><span class="chip cat-${esc(d.cat)}">${esc(d.cat)}</span>${(d.stages || []).slice(0, 2).map(s => `<span class="chip">${esc(s)}</span>`).join('')}${d.custom ? '<span class="chip">Club</span>' : ''}</div>
+    <div class="mute" style="font-size:13px">${list.length} result${list.length === 1 ? '' : 's'}</div></div>
+    <div class="dgrid">${shown.map(d => `<article class="card dc"><div class="chips"><span class="chip cat-${esc(d.cat)}">${esc(d.cat)}</span>${bandChips(d)}${(d.stages || []).slice(0, 2).map(s => `<span class="chip">${esc(s)}</span>`).join('')}${d.custom ? '<span class="chip">Club</span>' : ''}</div>
       <h3>${esc(d.name)}</h3>${d.what || d.cue ? `<p>${esc(d.cue || d.what)}</p>` : ''}${(d.faults || []).length ? `<div class="fx">Fixes: ${esc(d.faults.slice(0, 3).join('; '))}</div>` : ''}${d.dose ? `<div class="fx">Dose: ${esc(d.dose)}</div>` : ''}
       <div class="acts"><button class="btn sm" data-act="drill" data-id="${esc(d.id)}">Details</button>${safeUrl(d.url) ? `<a class="btn sm" href="${esc(safeUrl(d.url))}" target="_blank" rel="noopener">Video${d.length ? ' · ' + esc(d.length) : ''}</a>` : ''}</div></article>`).join('') || '<div class="empty" style="grid-column:1/-1"><p>No drills match.</p></div>'}</div>
     ${list.length > shown.length ? `<div class="row" style="justify-content:center;margin-top:16px"><button class="btn" data-act="dmore">Show more (${list.length - shown.length} left)</button></div>` : ''}`;
 }
+function bandTools(faults) {
+  const band = accessBand(), t = (S.draft && teamById(S.draft.teamId)) || curTeam();
+  if (band === 'youth') return `<div class="bandnote mute">Showing youth drills and games for ${esc(t?.name || 'this team')} (${esc(t?.age || '')}). 14U-18U teams see the full library.</div>${faults ? '' : kindChips()}`;
+  const ages = [['All', 'All ages'], ['youth', '8U-13U'], ['older', '14U-18U']];
+  return `<div class="row bandrow">${faults ? '' : `<div class="chips">${ages.map(([k, l]) => `<button class="chip ${S.ui.drillAge === k ? 'on' : ''}" data-act="dage" data-k="${k}">${l}</button>`).join('')}</div>${kindChips()}`}
+    <label class="tog"><input type="checkbox" data-on="dyouth" ${S.ui.showYouth ? 'checked' : ''}> Show youth-only ${faults ? 'rows' : 'drills and games'}</label></div>`;
+}
+const kindChips = () => `<div class="chips">${[['All', 'Drills + games'], ['drill', 'Drills'], ['game', 'Games']].map(([k, l]) => `<button class="chip ${S.ui.drillKind === k ? 'on' : ''}" data-act="dkind" data-k="${k}">${l}</button>`).join('')}</div>`;
+function fxVisible(m) { const band = accessBand(); return band === 'youth' ? !!m.youth : (!m.youth || S.ui.showYouth); }
 function vFaults() {
+  const vis = S.lib.matrix.filter(fxVisible), cats = (accessBand() === 'youth' ? ['Throwing', ...CATS.filter(c => c !== 'Throwing')] : CATS).filter(c => vis.some(m => m.cat === c));
+  if (!cats.includes(S.ui.fxCat)) S.ui.fxCat = cats[0] || 'Pitching';
   const cat = S.ui.fxCat, q = norm(S.ui.fxQ);
-  const rows = S.lib.matrix.filter(m => m.cat === cat && (!q || norm(m.fault + ' ' + m.cue).includes(q)));
+  const rows = vis.filter(m => m.cat === cat && (!q || norm(m.fault + ' ' + m.cue).includes(q)));
+  const ps = S.lib.pitchSmart;
   const it = x => x.id && S.libById[x.id] ? `<button class="it" data-act="drill" data-id="${esc(x.id)}">${esc(x.n)}</button>` : `<span class="it nolink">${esc(x.n)}</span>`;
   return `<p class="mute" style="margin-top:0">Pick the fault you see. Read each row left to right: isolate the skill, build it with reps, then compete at game speed.${cat === 'Pitching' ? ' For pitching, each column is the tool to use.' : ''}</p>
-    <div class="dtools"><div class="chips">${CATS.map(c => `<button class="chip ${c === cat ? 'on' : ''}" data-act="fxcat" data-c="${c}">${c}</button>`).join('')}</div>
+    <div class="dtools">${bandTools(true)}<div class="chips">${cats.map(c => `<button class="chip ${c === cat ? 'on' : ''}" data-act="fxcat" data-c="${c}">${c}</button>`).join('')}</div>
     <label class="sr" for="fxq">Filter faults</label><input id="fxq" data-on="fxq" placeholder="Filter faults, like “late” or “glove”" value="${esc(S.ui.fxQ)}"></div>
-    <div class="fl">${rows.map(m => `<div class="card fx-row"><h3>${esc(m.fault)}</h3>
+    <div class="fl">${rows.map(m => `<div class="card fx-row"><h3>${esc(m.fault)}${m.youth && accessBand() !== 'youth' ? ' <span class="chip youth">Youth</span>' : ''}${m.youth && m.ages ? ` <span class="chip">${esc(m.ages)}</span>` : ''}</h3>
       <div class="fx-cols">${m.order.map(col => `<div><h5>${esc(col)}</h5>${(m.cols[col] || []).length ? m.cols[col].map(it).join('') : '<span class="mute">—</span>'}</div>`).join('')}</div>
       ${m.cue ? `<div class="cue"><b>Look for:</b> ${esc(m.cue)}</div>` : ''}</div>`).join('') || '<div class="empty"><p>No faults match.</p></div>'}</div>
-    ${cat === 'Pitching' && S.lib.rules.length ? `<div class="card rules" style="margin-top:14px"><h3>Staff rules</h3><dl>${S.lib.rules.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl></div>` : ''}`;
+    ${cat === 'Pitching' && ps && rows.some(m => m.youth) ? `<div class="card rules ps" style="margin-top:14px"><h3>Pitch Smart pitch counts and rest</h3><div class="tblwrap"><table class="pst"><thead><tr><th>Age</th><th>Daily max</th><th>0 days rest</th><th>1 day</th><th>2 days</th><th>3 days</th><th>4 days</th></tr></thead><tbody>${ps.rows.map(r => `<tr>${r.map((c, i) => i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`).join('')}</tr>`).join('')}</tbody></table></div><ul>${ps.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul><a href="${esc(ps.url)}" target="_blank" rel="noopener">Full Pitch Smart guidelines</a></div>` : ''}
+    ${cat === 'Pitching' && S.lib.rules.length && accessBand() !== 'youth' ? `<div class="card rules" style="margin-top:14px"><h3>Staff rules</h3><dl>${S.lib.rules.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl></div>` : ''}`;
 }
 function drillForm(d) {
   ensureModal('dform', 'narrow');
@@ -940,7 +981,7 @@ const HELP = [
   ['roster','Rosters', `<p>Open the gear button, then your team. Add players one at a time with positions, grad year and bats/throws, or paste a list with one player per line. Edit or remove players anytime.</p>`],
   ['seasons','Seasons and past seasons', `<p>Every team has an age group and a season, like 14U · 2027-28. Starting September 1, the app asks coaches to set up the new season: confirm the team name, age group and season, and bring the roster over if you want. The old season, with its plans, schedule and roster, moves to <b>Past seasons</b> under the gear button, where you can still look at it. You can also tap <b>Start next season</b> on your team anytime.</p>`],
   ['schedule','Schedule', `<p>The schedule runs month by month from January ${Y0} through December ${Y1}. Use the arrows, pick a month and year, or type a month like <i>June 2031</i> into <b>Find a month</b>. Tap a day to see everything on it, add an event or start a plan. Saved practice plans show on their day automatically.</p>`],
-  ['drills','Drills and the fault finder', `<p>The <b>Library</b> holds every drill from the club's pitching and position-player drill sheets, with videos, cues and the faults each one fixes. The <b>Fault finder</b> starts from what you see: pick the fault, then read across from isolate, to build, to compete. Coaches can add club drills of their own.</p>`],
+  ['drills','Drills and the fault finder', `<p>The <b>Library</b> holds every drill from the club's pitching and position-player drill sheets, with videos, cues and the faults each one fixes. The <b>Fault finder</b> starts from what you see: pick the fault, then read across from isolate, to build, to compete. Coaches can add club drills of their own.</p><p><b>Age groups:</b> teams set to 8U-13U see the youth library only: youth drills, practice games and the youth fault finder, with Pitch Smart pitch counts under Pitching. Teams set to 14U-18U see everything. Youth-only drills and games carry a yellow <b>Youth</b> label, and the <b>Show youth-only</b> box hides or shows them. Use the age and <b>Drills / Games</b> buttons to filter. The team picker at the top decides which library you see.</p>`],
   ['resources','Resources', `<p>Throwing programs, presentations, handouts and videos live here as links. Admins add them.</p>`],
   ['faq','Questions', `<ul><li><b>Can I see other teams?</b> Coaches see only their own team. Admins see every team.</li><li><b>I forgot my password.</b> Ask a club admin to reset it, then sign in with Legacybaseball and choose a new one.</li><li><b>Where are injured and limited notes?</b> At the bottom of a plan, for that team's coaches and admins only.</li></ul>`]
 ];
@@ -1205,6 +1246,8 @@ const ACT = {
   dmode: a => { S.ui.drillMode = a.dataset.k; render(); },
   dcat: a => { S.ui.drillCat = a.dataset.c; S.ui.drillShow = 60; render(); },
   dmore: () => { S.ui.drillShow += 60; render(); },
+  dage: a => { S.ui.drillAge = a.dataset.k; S.ui.drillShow = 60; render(); },
+  dkind: a => { S.ui.drillKind = a.dataset.k; S.ui.drillShow = 60; render(); },
   fxcat: a => { S.ui.fxCat = a.dataset.c; render(); },
   'new-drill': () => drillForm({cat: CATS.includes(S.ui.drillCat) ? S.ui.drillCat : 'Pitching'}),
   'edit-drill': a => { const d = S.drills.find(x => x.id === a.dataset.id); if (d) { closeTop(); drillForm(d); } },
@@ -1280,6 +1323,7 @@ document.addEventListener('change', e => {
     case 'sely': S.ui.y = +el.value; S.ui.selDay = null; render(); break;
     case 'schedteam': S.ui.schedTeam = el.value; render(); break;
     case 'dstage': S.ui.drillStage = el.value; S.ui.drillShow = 60; render(); break;
+    case 'dyouth': S.ui.showYouth = el.checked; S.ui.drillShow = 60; libIndex(); render(); break;
   }
 });
 document.addEventListener('submit', async e => {
