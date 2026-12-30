@@ -48,7 +48,6 @@ const CATS = ['Pitching','Hitting','Infield','Outfield','Catching','Baserunning'
 const FIELDING = ['Infield','Outfield','Catching','Throwing'];
 const RES_CATS = [['Throwing programs','arm'],['Presentations','slides'],['Documents & handouts','doc'],['Videos','video'],['Forms & links','link']];
 const EV_TYPES = [['practice','Practice'],['game','Game'],['tournament','Tournament'],['other','Other / off day']];
-const GROUP_OPTS = ['Dome','Infield','Outfield','Cage 1','Cage 2','Cage 3'];
 const BOX = {
   warmup: {title:'Warm Up', list:'dl-warmup', sug:['High Knees','Butt Kicks','A-Skips','B-Skips','Carioca','Lateral Shuffle','Walking Lunge w/ Twist','Spiderman','Frankensteins','Inchworms','Build-Up Sprints']},
   tee: {title:'Tee Routine', list:'dl-tee', sug:['Walk Thrus','Step Backs','Hookems','High Tee','Low Tee','Oppo/Away','Pull/In','Middle/Middle']},
@@ -143,7 +142,6 @@ function multiPick(ed, label, opts, sel) {
   return `<div class="f"><span style="font-size:13px;font-weight:600;color:var(--mute)">${esc(label)}</span><details class="msel"><summary><span class="msv">${esc(sel.length ? sel.map(id => pName(pById(id))).join(', ') : 'None')}</span>${ICON.down}</summary>
     <div class="msl" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));max-height:280px;overflow:auto">${opts.length ? opts.map(p => `<label><input type="checkbox" data-ed="${ed}" value="${esc(p.id)}" ${sel.includes(p.id) ? 'checked' : ''}>${esc(pName(p))}</label>`).join('') : '<span class="mute" style="padding:6px">No players on this roster yet.</span>'}</div></details></div>`;
 }
-const GROUP_NAMES = ['Team','Pitchers','Catchers','Infield','Outfield','Hitters','Cage 1','Cage 2','Cage 3','Bullpen','Individual','Group 1','Group 2','Station 1','Station 2','Station 3'];
 
 // ---------- built-in templates (from the Legacy and Cleary practice-plan sheets) ----------
 const R = (time, drill, dur, notes, lbl) => ({id: uid(), time: time || '', drill: drill || '', dur: dur || '', notes: notes || '', lbl: !!lbl});
@@ -166,8 +164,8 @@ const BUILTIN = [
     {name:'Team', rows:[R('12:30','Stretch',15), R('13:45','Mobility',15), R('14:00','Conditioning',20)]},
     {name:'Individual', rows:[R('12:45','Pre-Throw / Plyo',15), R('13:00','Catch Play',30), R('','Post-Throw','', 'After throwing')]},
     {name:'Bullpen', label:'Pitcher', rows:[R('13:30','',15), R('13:30','',15), R('13:45','',15), R('13:45','',15)]}]},
-  {id:'b-blank', builtin:true, name:'Blank Plan', desc:'One Dome column. Add your own columns and drills.', title:'Practice',
-   groups:[{name:'Dome', rows:[R('','',''), R('','',''), R('','','')]}]}
+  {id:'b-blank', builtin:true, name:'Blank Plan', desc:'Three empty columns. Title them anything, and add or delete columns.', title:'Practice',
+   groups:[0, 1, 2].map(() => ({name:'', rows:[R(), R(), R()]}))}
 ];
 
 // ---------- state ----------
@@ -273,7 +271,7 @@ const TEAM_SCOPED = ['players','plans','staffnotes','events'];
 function fromRow(col, r) {
   const d = r.data || {};
   if (col === 'teams') return {...d, id: r.id, name: r.name, age: r.age_group, season: r.season, archived: !!r.archived, coachIds: r.coach_ids || []};
-  if (TEAM_SCOPED.includes(col)) return {...d, id: r.id, teamId: r.team_id};
+  if (TEAM_SCOPED.includes(col)) return {...d, id: r.id, teamId: r.team_id, updatedAt: Date.parse(r.updated_at) || 0, updatedBy: r.updated_by};
   return {...d, id: r.id, createdBy: r.created_by};
 }
 function toRow(col, id, o) {
@@ -292,7 +290,7 @@ function upsertLocal(col, rec) {
 }
 async function put(col, id, data) {
   if (S.readOnly) { toast("Your access doesn't allow changes."); return false; }
-  if (S.mode === 'demo') { upsertLocal(col, {...clone(data), id, createdBy: data.createdBy || S.me}); scheduleRender(); return true; }
+  if (S.mode === 'demo') { upsertLocal(col, {...clone(data), id, createdBy: data.createdBy || S.me, updatedAt: Date.now(), updatedBy: S.me}); scheduleRender(); return true; }
   const row = toRow(col, id, data);
   const {error} = await S.sb.from(TABLE[col]).upsert(row);
   if (error) { writeErr(error); return false; }
@@ -309,7 +307,7 @@ async function del(col, id) {
 function writeErr(e) {
   const m = String(e?.message || '');
   if (e?.code === '42501' || /row-level security|permission|admins only|only club admins/i.test(m)) toast("That wasn't saved: you can only change your own team's data.");
-  else if (/jwt|session|token|not authenticated/i.test(m)) { toast('Your sign-in expired. Please sign in again.'); showLogin(); }
+  else if (/jwt|session|token|not authenticated/i.test(m)) { if (S.draft) { stashDraft(); closeTop(); } toast('Your sign-in expired. Please sign in again.'); showLogin(); }
   else toast("That wasn't saved. " + (m ? m.slice(0, 140) : 'Check your connection and try again.'));
 }
 async function fetchAll(table) {
@@ -423,6 +421,17 @@ const nameOf = id => S.names[id] || (id === S.me ? 'You' : 'Coach');
 let rq = 0;
 function scheduleRender() { if (rq) return; rq = requestAnimationFrame(() => { rq = 0; render(); }); }
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 3600); }
+let undoFn = null;
+function toastUndo(msg, fn) {
+  toast(msg); const t = $('#toast'), b = document.createElement('button');
+  b.textContent = 'Undo'; b.dataset.act = 'undo'; t.append(b); undoFn = fn;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = 'none'; undoFn = null; }, 8000);
+}
+// take one item out of a list in the open plan, with a few seconds to put it back
+function cutItem(arr, i, msg) {
+  const d = S.draft, [item] = arr.splice(i, 1); drawEditor();
+  toastUndo(msg, () => { if (S.draft !== d) return; arr.splice(Math.min(i, arr.length), 0, item); drawEditor(); });
+}
 const ov = () => document.querySelectorAll('#modals .ov');
 
 function render() {
@@ -473,7 +482,7 @@ function vPlan() {
   if (!subs.find(s => s[0] === sub)) S.ui.planSub = 'today';
   const nav = `<div class="sub" role="tablist">${subs.map(([k, l]) => `<button role="tab" aria-selected="${k === S.ui.planSub}" class="${k === S.ui.planSub ? 'on' : ''}" data-act="plansub" data-k="${k}">${l}</button>`).join('')}</div>`;
   const body = S.ui.planSub === 'previous' ? vPrev(t) : S.ui.planSub === 'templates' ? vTemplates(t) : vToday(t);
-  return head + nav + body;
+  return head + nav + draftsBar() + body;
 }
 function noTeam() {
   if (S.mode === 'loading') return `<div class="empty"><h3>Loading\u2026</h3></div>`;
@@ -508,18 +517,22 @@ function sheetHTML(p, {me, editable}) {
   const cols = groups.map(g => {
     const gp = (g.playerIds || []).length ? (g.playerIds.length <= 4 ? g.playerIds.map(id => pName(pById(id))).join(', ') : g.playerIds.length + ' players') : '';
     const mineG = me && (g.playerIds || []).includes(me.id);
-    return `<section class="sh-col ${mineG ? 'mine' : ''}"><h4>${esc(g.name || 'Group')}${gp ? `<small>${esc(gp)}</small>` : ''}</h4>${workLine(g.work) ? `<div class="sh-work">${esc(workLine(g.work))}</div>` : ''}<table><thead><tr><th>Time</th><th>${esc(g.label || 'Event')}</th></tr></thead><tbody>
+    return `<section class="sh-col ${mineG ? 'mine' : ''}"><h4>${esc(g.name) || '&nbsp;'}</h4>${gp || workLine(g.work) ? `<div class="sh-work">${esc([workLine(g.work), gp].filter(Boolean).join(' · '))}</div>` : ''}<table><thead><tr><th>${esc(headOf(g))}</th><th>${esc(g.label || 'Event')}</th></tr></thead><tbody>
       ${(g.rows || []).filter(r => r.time || r.drill || r.notes).map(r => {
         const d = r.drillId && S.libById[r.drillId];
         const name = d ? `<button class="dl" data-act="drill" data-id="${esc(r.drillId)}">${esc(r.drill || d.name)}</button>` : esc(r.drill);
-        return `<tr class="${r.lbl ? 'lbl' : ''}"><td class="t">${esc(fmtT(r.time))}${r.dur && !r.lbl ? `<span class="d"><br>${esc(r.dur)} min</span>` : ''}</td><td>${name}${r.notes ? `<span class="n">${esc(r.notes)}</span>` : ''}</td></tr>`;
-      }).join('') || '<tr><td class="t"></td><td class="mute">Nothing listed</td></tr>'}</tbody></table></section>`;
+        if (r.lbl) return `<tr class="lbl"><td colspan="2">${esc(r.drill)}</td></tr>`;
+        const sub = [r.dur ? r.dur + ' min' : '', r.notes].filter(Boolean).join(' · ');
+        return `<tr><td class="t">${esc(cellT(g, r.time))}</td><td>${name}${sub ? `<span class="n">${esc(sub)}</span>` : ''}</td></tr>`;
+      }).join('') || '<tr><td colspan="2" class="mute">Nothing listed</td></tr>'}</tbody></table></section>`;
   }).join('');
   const foot = [];
   if (p.quote) foot.push(`<div><h5>Quote of the week</h5><blockquote>${esc(p.quote)}</blockquote></div>`);
   const sn = staffNote(p.id), names = (ids, txt) => [...(ids || []).map(id => pName(pById(id))), ...(txt ? [txt] : [])].join(', ');
   const inj = names(sn.injuredIds, sn.injured), lim = names(sn.limitedIds, sn.limited);
   if (isEditor() && !S.ui.viewAs && (inj || lim)) foot.push(`<div><h5>Injured / limited</h5>${inj ? `<p style="margin:0"><b>Injured:</b> ${esc(inj)}</p>` : ''}${lim ? `<p style="margin:0"><b>Limited:</b> ${esc(lim)}</p>` : ''}</div>`);
+  const jobs = (p.jobs || []).filter(j => j.j);
+  if (jobs.length) foot.push(`<div><h5>Practice jobs</h5>${jobs.map(j => `<p style="margin:0"><b>${esc(j.j)}</b>${j.w ? ': ' + esc(j.w) : ''}</p>`).join('')}</div>`);
   const allB = normBlocks(p.blocks), warmB = allB[0], warmIts = warmB.items.filter(i => i.drill || i.reps);
   const boxes = allB.slice(1).filter(b => b.items.some(i => i.drill || i.reps));
   const warmHTML = warmIts.length ? `<section class="sh-warm"><h4>${esc(warmB.title || 'Warm Up')}</h4><ol>${warmIts.map(i => { const d = i.drillId && S.libById[i.drillId];
@@ -528,10 +541,9 @@ function sheetHTML(p, {me, editable}) {
     const d = i.drillId && S.libById[i.drillId];
     return `<tr><td>${d ? `<button class="dl" data-act="drill" data-id="${esc(i.drillId)}">${esc(i.drill)}</button>` : esc(i.drill)}</td><td class="rp">${esc(i.reps)}</td></tr>`; }).join('')}</table></div>`).join('');
   return `<article class="sheet">
-    <header class="sh-top"><img src="logo-cb.png" alt=""><div><h2>Legacy Baseball</h2><div class="t2">${esc(t?.name || '')}${p.title ? ' · ' + esc(p.title) : ''}</div></div></header>
-    <div class="sh-date">${esc(fmtLong(p.date))}<span class="who">${esc(who)}</span></div>
+    <header class="sh-top"><img src="logo-cb.png" alt=""><div><h2>Legacy Baseball</h2><div class="t2">${esc([t?.name, p.title].filter(Boolean).join(' · '))}</div><div class="t3">${esc(fmtLong(p.date))}${p.scope === 'players' ? ' · ' + esc(who) : ''}</div></div><img src="logo-cb.png" alt=""></header>
     ${warmHTML}
-    <div class="sh-grid" style="grid-template-columns:repeat(${n},minmax(230px,1fr))">${cols || '<p class="mute" style="padding:14px 18px">No part of this plan is assigned to you.</p>'}</div>
+    ${cols ? `<div class="sh-grid" style="--n:${n}">${cols}</div>` : ''}
     ${boxHTML ? `<div class="sh-boxes">${boxHTML}</div>` : ''}
     ${foot.length ? `<div class="sh-foot">${foot.join('')}</div>` : ''}
     <div class="sh-acts">${editable ? `<button class="btn sm pri" data-act="edit-plan" data-id="${esc(p.id)}">Edit</button>
@@ -560,7 +572,7 @@ function vPrev(t) {
 }
 function vTemplates(t) {
   const card = (tp, mine) => `<div class="card tpl"><h3>${esc(tp.name)}</h3><p class="mute" style="margin:0;font-size:13.5px">${esc(tp.desc || '')}</p>
-    <div class="cols">${(tp.groups || []).map(g => `<span>${esc(g.name)}</span>`).join('')}</div>
+    <div class="cols">${(tp.groups || []).filter(g => g.name).map(g => `<span>${esc(g.name)}</span>`).join('')}</div>
     <div class="row"><button class="btn sm pri" data-act="use-tpl" data-id="${esc(tp.id)}">Use for ${esc(fmtMed(S.ui.date).replace(/, \d{4}$/, ''))}</button>
     ${mine && (isAdmin() || tp.createdBy === S.me) ? `<button class="btn sm" data-act="edit-tpl" data-id="${esc(tp.id)}">Edit</button><button class="btn sm danger" data-act="del-tpl" data-id="${esc(tp.id)}" data-confirm="Tap again">Delete</button>` : ''}</div></div>`;
   return `<p class="mute">Pick a template to start a plan for <b>${esc(fmtLong(S.ui.date))}</b>. Change the date on the Today tab first if you need a different day.</p>
@@ -569,14 +581,153 @@ function vTemplates(t) {
 }
 
 // ---------- plan editor ----------
+// Times are typed the way coaches write them (530, 5:30, "After throwing") and shown without am/pm.
+// Plans saved before Dec 30, 2026 hold 24-hour times (17:30); clk() shows those the same way.
+function clk(v) {
+  v = String(v ?? '').trim();
+  const m = v.match(/^(\d{1,2}):?(\d{2})\s*(?:[ap]\.?m?\.?)?$/i) || v.match(/^(\d{1,2})\s*(?:[ap]\.?m?\.?)?$/i);
+  if (!m) return v;
+  const h = +m[1], n = +(m[2] || 0);
+  if (h > 23 || n > 59 || (m[2] === undefined && (h > 12 || h < 1))) return v;
+  return `${h % 12 || 12}:${pad(n)}`;
+}
+const headOf = g => (g.head || '').trim() || 'Time';
+const isClock = g => /^time$/i.test(headOf(g));
+const cellT = (g, v) => isClock(g) ? clk(v) : String(v ?? '').trim();
+function addClk(t, n) { const x = /^(\d{1,2}):(\d{2})$/.exec(clk(t)); if (!x) return ''; const v = (((+x[1] % 12) * 60 + +x[2] + (+n || 0)) % 720 + 720) % 720; return `${Math.floor(v / 60) || 12}:${pad(v % 60)}`; }
+// for sorting only: 1:00 to 7:59 count as afternoon
+function clkMin(t) { const x = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); if (!x) return null; const h = +x[1]; return (h >= 1 && h < 8 && x[1].length === 1 ? h + 12 : h) * 60 + +x[2]; }
+const newRow = (time = '') => R(time);
+const newCol = () => ({id: uid(), name: '', head: '', label: '', work: {}, playerIds: [], rows: [newRow(), newRow(), newRow()]});
+const colUsed = g => !!((g.name || '').trim() || (g.work && g.work.type) || (g.rows || []).some(r => r.time || r.drill || r.notes));
+
 function newDraft(base, teamId, date) {
   const b = clone(base) || {};
   const lastQuote = S.plans.filter(p => p.teamId === teamId && p.quote && p.date <= date && p.date >= addDays(date, -7)).sort(byDateDesc)[0]?.quote || '';
   return {mode:'plan', id: null, teamId, date, title: b.title || b.name || 'Practice', quote: b.quote || lastQuote, scope: b.scope || 'team', playerIds: b.playerIds || [],
-    groups: (b.groups || [{name:'Dome', rows:[]}]).map(g => ({id: uid(), name: g.name, label: g.label || '', work: clone(g.work) || {}, playerIds: g.playerIds || [], rows: (g.rows || []).map(r => ({...r, id: uid()}))})),
-    injuredIds: [], limitedIds: [], injured: '', limited: '', blocks: normBlocks(b.blocks), showWho: {}};
+    groups: (b.groups || [newCol(), newCol(), newCol()]).map(g => ({id: uid(), name: g.name || '', head: g.head || '', label: g.label || '', work: clone(g.work) || {}, playerIds: g.playerIds || [], rows: (g.rows || []).map(r => ({...r, id: uid()}))})),
+    injuredIds: [], limitedIds: [], injured: '', limited: '', blocks: normBlocks(b.blocks), jobs: clone(b.jobs) || [], showOpt: {}, open: {}, did: uid()};
 }
-function openEditor(d) { if (d.blocks?.[0] && !d.blocks[0].items.length) d.blocks[0].items = [1, 2, 3].map(() => ({id: uid(), drill: '', drillId: '', reps: ''})); S.draft = d; ensureModal('editor', 'wide'); drawEditor(); }
+const draftKey = d => JSON.stringify(d, (k, v) => ['showOpt', 'open', 'snap', 'from', 'x', 'shift'].includes(k) ? undefined : v);
+const draftDirty = () => !!S.draft && S.draft.snap !== draftKey(S.draft);
+function prepDraft(d) {
+  if (d.blocks?.[0] && !d.blocks[0].items.length) d.blocks[0].items = [1, 2, 3].map(() => ({id: uid(), drill: '', drillId: '', reps: ''}));
+  d.groups.forEach(g => { if (!(g.rows ||= []).length) g.rows.push(newRow()); });
+  d.groups.forEach(g => (g.rows || []).forEach(r => { if (!r.lbl) r.time = cellT(g, r.time); }));
+  d.open.warm ??= d.blocks[0].items.some(i => i.drill); d.open.boxes ??= d.blocks.length > 1; d.open.who ??= d.scope === 'players';
+  d.snap = draftKey(d); return d;
+}
+function openEditor(d) { S.draft = prepDraft(d); ensureModal('editor', 'wide'); drawEditor(); }
+// A question in the footer in place of the Save buttons
+let askYes = null, askAlt = null;
+function askBar(text, yes, fn, alt, altFn) {
+  const f = document.querySelector('#m-editor .bf'); if (!f) return;
+  askYes = fn; askAlt = altFn;
+  f.innerHTML = `<b class="ask" role="alert">${esc(text)}</b><span class="sp"></span><button class="btn"  data-act="ed-askno">Keep editing</button>${alt ? `<button class="btn" data-act="ed-askalt">${esc(alt)}</button>` : ''}<button class="btn danger" data-act="ed-askyes">${esc(yes)}</button>`;
+  f.querySelector('button').focus();
+}
+function tryClose() {
+  const all = ov(), top = all[all.length - 1];
+  if (top?.dataset.name === 'editor' && draftDirty()) askBar('This plan isn\u2019t saved yet.', 'Discard changes', () => { dropDraft(S.draft.did); closeTop(); render(); }, 'Finish later', () => { const ok = stashDraft(); if (!ok) { toast('This device won\u2019t hold a draft. Save the plan instead.'); drawEditor(); return; } closeTop(); render(); toast('Kept on this device. Continue it from Practice Plan.'); }); else { if (top?.dataset.name === 'editor') dropDraft(S.draft.did); closeTop(); }
+}
+function startFrom(v) {
+  const d = S.draft, [k, id] = [v.slice(0, 2), v.slice(2)];
+  const base = k === 'p:' ? S.plans.find(p => p.id === id) : [...S.templates, ...BUILTIN].find(t => t.id === id); if (!base) return;
+  const load = () => { const n = newDraft(base, d.teamId, d.date); n.from = v; n.did = d.did; if (k === 'p:' && base.teamId !== d.teamId) { n.scope = 'team'; n.playerIds = []; } S.draft = prepDraft(n); S.draft.snap = ''; drawEditor(); };
+  if (draftDirty()) askBar('Replace what you have typed so far?', 'Replace', load); else load();
+}
+function shiftTimes(n) {
+  let c = 0;
+  for (const g of S.draft.groups) if (isClock(g)) for (const r of g.rows) { const t = r.lbl ? '' : addClk(r.time, n); if (t) { r.time = t; c++; } }
+  drawEditor(); return c;
+}
+function shiftGo() {
+  const d = S.draft, m = Number(d.shift.n);
+  if (!/^\d+$/.test(d.shift.n) || m < 1 || m > 600) { toast('Type how many minutes, from 1 to 600.'); document.getElementById('ed-shiftn')?.focus(); return; }
+  const n = m * d.shift.sign;
+  if (!shiftTimes(n)) { toast('No times to move yet.'); return; }
+  toastUndo(`Every time moved ${m} min ${n > 0 ? 'later' : 'earlier'}.`, () => { if (S.draft === d) shiftTimes(-n); });
+}
+const longT = v => String(v || '').length > 7;
+// ---------- unfinished plans, kept on this device until saved or discarded ----------
+const draftStore = () => 'lc-drafts-' + S.me;
+function readDrafts() { try { const o = JSON.parse(localStorage.getItem(draftStore()) || '{}') || {}; for (const k in o) if (!o[k]?.d || Date.now() - o[k].at > 14 * 864e5) delete o[k]; return o; } catch { return {}; } }
+function writeDrafts(o) { try { localStorage.setItem(draftStore(), JSON.stringify(o)); return true; } catch { return false; } }
+function dropDraft(id) { const o = readDrafts(); if (id in o) { delete o[id]; writeDrafts(o); } }
+function stashDraft() {
+  clearTimeout(stashDraft.t); const d = S.draft; if (!d || !d.did) return false;
+  if (!draftDirty()) { dropDraft(d.did); return false; }
+  const o = readDrafts(); o[d.did] = {at: Date.now(), d}; return writeDrafts(o);
+}
+const stashSoon = () => { clearTimeout(stashDraft.t); stashDraft.t = setTimeout(stashDraft, 400); };
+addEventListener('pagehide', stashDraft);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stashDraft(); });
+function resumeDraft(id) { const x = readDrafts()[id]; if (!x) { render(); return; } openEditor(x.d); S.draft.snap = ''; drawEditor(); }
+function draftsBar() {
+  if (S.draft || S.readOnly) return '';
+  return Object.entries(readDrafts()).filter(([, x]) => x.d.mode === 'template' || canPlan(x.d.teamId)).sort((a, b) => b[1].at - a[1].at).map(([id, {at, d}]) => `<div class="card dcard"><div><b>Unfinished ${d.mode === 'template' ? 'template' : 'plan'}: ${esc(d.mode === 'template' ? d.tplName || 'Untitled' : [d.title || 'Practice', teamById(d.teamId)?.name, d.date && fmtMed(d.date)].filter(Boolean).join(' · '))}</b><small>Last typed ${esc(new Date(at).toLocaleString('en-US', {weekday: 'short', hour: 'numeric', minute: '2-digit'}))}. Only on this device.</small></div><span class="sp"></span><button class="btn sm pri" data-act="draft-open" data-id="${esc(id)}">Continue</button><button class="btn sm" data-act="draft-drop" data-id="${esc(id)}" data-confirm="Tap again">Discard</button></div>`).join('');
+}
+// ---------- checks before a plan is saved ----------
+// the saved copy of a plan right now: {row} (row is null if it was deleted) or {error}
+async function newest(id) {
+  if (S.mode === 'demo') return {row: S.plans.find(p => p.id === id) || null};
+  const {data, error} = await S.sb.from(TABLE.plans).select('*').eq('id', id).maybeSingle();
+  if (error) return {error};
+  if (!data && !(await S.sb.auth.getSession()).data?.session) return {error: {message: 'session expired'}};
+  return {row: data ? fromRow('plans', data) : null};
+}
+async function sameDay(d) {
+  const mine = p => p.id !== d.id && p.scope !== 'players' && p.date === d.date && p.teamId === d.teamId;
+  if (S.mode === 'demo') return {rows: S.plans.filter(mine)};
+  const {data, error} = await S.sb.from(TABLE.plans).select('*').eq('team_id', d.teamId).eq('data->>date', d.date);
+  return error ? {error} : {rows: data.map(r => fromRow('plans', r)).filter(mine)};
+}
+async function openNewest(row) {
+  upsertLocal('plans', row);
+  if (S.mode !== 'demo') { const {data} = await S.sb.from(TABLE.staffnotes).select('*').eq('id', row.id).maybeSingle(); if (data) upsertLocal('staffnotes', fromRow('staffnotes', data)); }
+  openEditor(planDraft(row)); scheduleRender();
+}
+// a plan opened from an older list is swapped for the newest copy before anyone types
+async function freshen(d) {
+  if (S.mode === 'demo') return;
+  try { const {row} = await newest(d.id); if (row && S.draft === d && !draftDirty() && row.updatedAt !== d.seen) await openNewest(row); } catch {}
+}
+function planDraft(p) {
+  const d = newDraft(p, p.teamId, p.date), sn = staffNote(p.id); d.id = p.id; d.seen = p.updatedAt || 0; d.was = [p.teamId, p.date, p.scope || 'team'].join();
+  d.groups = clone(p.groups || []).map(g => ({...g, id: g.id || uid(), playerIds: g.playerIds || [], rows: (g.rows || []).map(r => ({...r, id: r.id || uid()}))}));
+  d.quote = p.quote || ''; d.injuredIds = [...(sn.injuredIds || [])]; d.limitedIds = [...(sn.limitedIds || [])]; d.injured = sn.injured || ''; d.limited = sn.limited || '';
+  return d;
+}
+function rowEditor(g, gi, r, ri) {
+  const at = `data-g="${gi}" data-r="${ri}"`, n = ri + 1, col = esc(g.name || 'Column ' + (gi + 1));
+  const linked = r.drillId && S.libById[r.drillId], sum = [r.dur && r.dur + ' min', r.notes].filter(Boolean).join(' · ');
+  return `<div class="pr ${r.lbl ? 'lbl' : longT(r.time) ? 'long' : ''}">
+    ${r.lbl ? '' : `<input data-ed="r" ${at} data-k="time" value="${esc(r.time)}" placeholder="${esc(headOf(g))}" aria-label="${col}, ${esc(headOf(g))} ${n}" autocomplete="off" enterkeyhint="next">`}
+    <input data-ed="r" ${at} data-k="drill" ${r.lbl ? '' : `list="${catList(workCat(g.work))}"`} class="${linked ? 'linked' : ''}" value="${esc(r.drill)}" placeholder="${r.lbl ? 'Label, like Group 1' : esc(g.label || 'Event')}" aria-label="${col}, ${r.lbl ? 'label' : 'event'} ${n}" autocomplete="off" enterkeyhint="next">
+    <button class="btn icon" data-act="ed-more" ${at} aria-expanded="${!!r.x}" aria-label="Minutes, notes, drill library, move or remove">⋯</button>
+    ${!r.x && sum && !r.lbl ? `<button class="prs" data-act="ed-more" ${at}>${esc(sum)}</button>` : ''}
+    ${r.x ? `<div class="prx">${r.lbl ? '' : `<input type="number" min="0" step="5" inputmode="numeric" data-ed="r" ${at} data-k="dur" value="${esc(r.dur)}" placeholder="Min" aria-label="Minutes"><input data-ed="r" ${at} data-k="notes" value="${esc(r.notes)}" placeholder="Notes (optional)" aria-label="Notes">`}
+      <div class="pra">${r.lbl ? '' : `<button class="btn sm" data-act="ed-pick" ${at}>${ICON.book} Drill library</button>`}<span class="sp"></span>
+      <button class="btn sm icon" data-act="ed-mvr" ${at} data-n="-1" aria-label="Move up" ${ri ? '' : 'disabled'}>${ICON.up}</button><button class="btn sm icon" data-act="ed-mvr" ${at} data-n="1" aria-label="Move down" ${ri < g.rows.length - 1 ? '' : 'disabled'}>${ICON.down}</button><button class="btn sm icon" data-act="ed-delr" ${at} aria-label="Remove row">${ICON.x}</button></div></div>` : ''}</div>`;
+}
+function colEditor(g, gi, d, isT, pchk) {
+  const at = `data-g="${gi}"`, o = d.showOpt[g.id], who = (g.playerIds || []).length;
+  const set = [workLine(g.work), !isT && who ? who + (who === 1 ? ' player' : ' players') : ''].filter(Boolean).join(' · ');
+  return `<section class="pc"><div class="pch"><input data-ed="g" ${at} data-k="name" value="${esc(g.name)}" placeholder="Column title" aria-label="Title of column ${gi + 1}" maxlength="40" autocomplete="off">
+      <button class="btn icon" data-act="ed-opt" ${at} aria-expanded="${!!o}" aria-label="Column options">⋯</button>
+      <button class="btn icon" data-act="ed-delg" ${at} aria-label="Delete column" title="Delete column">${ICON.x}</button></div>
+    ${!o && set ? `<button class="pcs" data-act="ed-opt" ${at}>${esc(set)}</button>` : ''}
+    ${o ? `<div class="pco"><div class="row"><b>Move column</b><span class="sp"></span><button class="btn sm icon" data-act="ed-mvg" ${at} data-n="-1" aria-label="Move column left" ${gi ? '' : 'disabled'}>${ICON.left}</button><button class="btn sm icon" data-act="ed-mvg" ${at} data-n="1" aria-label="Move column right" ${gi < d.groups.length - 1 ? '' : 'disabled'}>${ICON.right}</button></div>
+      <button class="btn sm" data-act="ed-copyg" ${at}>Copy this column</button>
+      <div class="pc2"><label class="f"><span>First heading</span><input data-ed="g" ${at} data-k="head" value="${esc(g.head)}" placeholder="Time" maxlength="16" autocomplete="off"></label>
+      <label class="f"><span>Second heading</span><input data-ed="g" ${at} data-k="label" value="${esc(g.label)}" placeholder="Event" maxlength="16" autocomplete="off"></label></div>
+      <label class="f"><span>Type of work (narrows the drill list)</span><select data-ed="gwtype" ${at}>${WORK.types.map(([k, l]) => opt(k, (g.work || {}).type, k ? l : 'Any')).join('')}</select></label>
+      ${workEditor(g, gi)}
+      ${isT ? '' : `<div><b>Who does this column?</b><div class="mute" style="font-size:13px">Leave everyone unchecked for the whole ${d.scope === 'players' ? 'plan group' : 'team'}.</div>${pchk(g.playerIds || [], `data-ed="gp" ${at}`)}</div>`}
+      <button class="btn sm" data-act="ed-opt" ${at}>Done</button></div>` : ''}
+    <div class="prows">${g.rows.map((r, ri) => rowEditor(g, gi, r, ri)).join('')}</div>
+    <div class="pcf"><button class="btn sm" data-act="ed-addr" ${at}>+ Add row</button>${isClock(g) ? `<button class="btn sm" data-act="ed-auto" ${at} title="Each time is the row above plus its minutes">Auto-fill times</button>` : ''}<button class="btn sm ghost" data-act="ed-addl" ${at}>+ Label</button></div></section>`;
+}
 function drawEditor() {
   const d = S.draft; if (!d) return;
   syncLists();
@@ -584,64 +735,60 @@ function drawEditor() {
   const isT = d.mode === 'template', ros = d.teamId ? roster(d.teamId) : [];
   const teams = myTeams().filter(t => isAdmin() || canPlan(t.id));
   const pchk = (sel, attrs) => ros.length ? `<div class="pck">${ros.map(p => `<label><input type="checkbox" ${attrs} value="${esc(p.id)}" ${sel.includes(p.id) ? 'checked' : ''}>${esc(pName(p))}</label>`).join('')}</div>` : '<p class="mute" style="margin:8px 0 0">This team has no players yet. Add them under Teams &amp; rosters.</p>';
-  const groups = d.groups.map((g, gi) => `<div class="ed-g">
-    <div class="ed-gh"><label class="sr" for="gn${gi}">Column</label><select id="gn${gi}" data-ed="gsel" data-g="${gi}">${[...GROUP_OPTS, ...(g.name && !GROUP_OPTS.includes(g.name) ? [g.name] : [])].map(n => `<option ${n === g.name ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <label class="sr" for="gw${gi}">Type of work</label><select id="gw${gi}" data-ed="gwtype" data-g="${gi}">${WORK.types.map(([k, l]) => opt(k, (g.work || {}).type, l)).join('')}</select>
-      ${!isT ? `<button class="btn sm" data-act="ed-gwho" data-g="${gi}">${(g.playerIds || []).length ? g.playerIds.length + ' players' : 'Everyone'} ${ICON.down}</button>` : ''}
-      <span class="sp"></span>
-      <button class="btn sm icon" data-act="ed-mvg" data-g="${gi}" data-n="-1" aria-label="Move column left" ${gi === 0 ? 'disabled' : ''}>${ICON.left}</button>
-      <button class="btn sm icon" data-act="ed-mvg" data-g="${gi}" data-n="1" aria-label="Move column right" ${gi === d.groups.length - 1 ? 'disabled' : ''}>${ICON.right}</button>
-      <button class="btn sm icon" data-act="ed-delg" data-g="${gi}" aria-label="Remove column" data-confirm="Remove">${ICON.x}</button></div>
-    ${workEditor(g, gi)}
-    ${d.showWho[g.id] && !isT ? `<div style="padding:10px;border-bottom:1px solid var(--line)"><div class="mute" style="font-size:13px">Who does this column? Leave everyone unchecked for the whole ${d.scope === 'players' ? 'plan group' : 'team'}.</div>${pchk(g.playerIds || [], `data-ed="gp" data-g="${gi}"`)}</div>` : ''}
-    <div class="ed-rh"><span>Time</span><span>${esc(g.label || 'Drill / event')}</span><span>Min</span><span>Notes</span><span></span></div>
-    <div class="ed-rows">${(g.rows || []).map((r, ri) => {
-      const linked = r.drillId && S.libById[r.drillId];
-      return `<div class="ed-r ${r.lbl ? 'lbl' : ''}">
-        <input type="time" aria-label="Time" value="${esc(r.time)}" data-ed="r" data-g="${gi}" data-r="${ri}" data-k="time">
-        <div class="dwrap dcell"><input aria-label="Drill" list="${catList(workCat(g.work))}" class="${linked ? 'linked' : ''}" value="${esc(r.drill)}" placeholder="${r.lbl ? 'Section label, like Group 1' : 'Type or pick a drill'}" data-ed="r" data-g="${gi}" data-r="${ri}" data-k="drill">
-          ${r.lbl ? '' : `<button class="btn" data-act="ed-pick" data-g="${gi}" data-r="${ri}" title="Browse the drill library" aria-label="Browse the drill library">${ICON.book}</button>`}</div>
-        <input type="number" min="0" step="5" aria-label="Minutes" value="${esc(r.dur)}" data-ed="r" data-g="${gi}" data-r="${ri}" data-k="dur" ${r.lbl ? 'disabled' : ''}>
-        <input aria-label="Notes" value="${esc(r.notes)}" placeholder="Notes" data-ed="r" data-g="${gi}" data-r="${ri}" data-k="notes">
-        <div class="ra"><button class="btn" data-act="ed-mvr" data-g="${gi}" data-r="${ri}" data-n="-1" aria-label="Move up">${ICON.up}</button><button class="btn" data-act="ed-mvr" data-g="${gi}" data-r="${ri}" data-n="1" aria-label="Move down">${ICON.down}</button><button class="btn" data-act="ed-delr" data-g="${gi}" data-r="${ri}" aria-label="Remove row">${ICON.x}</button></div></div>`;
-    }).join('')}
-      <div class="row"><button class="btn sm" data-act="ed-addr" data-g="${gi}">Add row</button><button class="btn sm" data-act="ed-addl" data-g="${gi}">Add section label</button><button class="btn sm ghost" data-act="ed-auto" data-g="${gi}" title="Fill each time from the row above plus its minutes">Auto-fill times</button></div></div>
-  </div>`).join('');
+  const past = S.plans.filter(p => p.teamId === d.teamId).sort(byDateDesc).slice(0, 15);
+  const og = (l, a) => a.length ? `<optgroup label="${l}">${a.join('')}</optgroup>` : '';
   const body = `
     <div class="ed-top">
       ${isT ? `<label class="f"><span>Template name</span><input id="ed-tn" value="${esc(d.tplName)}" data-ed="top" data-k="tplName" placeholder="Field Day"></label>
-               <label class="f" style="grid-column:span 2"><span>Description</span><input id="ed-td" value="${esc(d.tplDesc)}" data-ed="top" data-k="tplDesc" placeholder="What this practice is for"></label>`
-      : `<label class="f"><span>Team</span><select id="ed-team" data-ed="team">${teams.map(t => `<option value="${esc(t.id)}" ${t.id === d.teamId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-         <label class="f"><span>Date</span><input id="ed-date" type="date" value="${esc(d.date)}" data-ed="top" data-k="date"></label>`}
+               <label class="f"><span>Description</span><input id="ed-td" value="${esc(d.tplDesc)}" data-ed="top" data-k="tplDesc" placeholder="What this practice is for"></label>`
+      : `<label class="f"><span>Date</span><input id="ed-date" type="date" value="${esc(d.date)}" data-ed="top" data-k="date"></label>
+         ${d.id ? '' : `<label class="f"><span>Start from</span><select id="ed-from" data-ed="from"><option value="">Choose…</option>${og('Past plans', past.map(p => opt('p:' + p.id, d.from, `${fmtMed(p.date)} · ${p.title || 'Practice'}`)))}${og('Club templates', S.templates.map(t => opt('t:' + t.id, d.from, t.name)))}${og('Starter templates', BUILTIN.map(t => opt('t:' + t.id, d.from, t.name)))}</select></label>`}
+         ${teams.length > 1 ? `<label class="f"><span>Team</span><select id="ed-team" data-ed="team">${teams.map(t => opt(t.id, d.teamId, t.name)).join('')}</select></label>` : ''}`}
       <label class="f"><span>Plan title</span><input id="ed-title" value="${esc(d.title)}" data-ed="top" data-k="title" placeholder="Field Day"></label>
     </div>
-    <div class="bx-top">${boxEditor(d.blocks[0], 0)}</div>
-    ${!isT ? `<div class="ed-scope"><b>Who is this plan for?</b>
-      <label><input type="radio" name="scope" value="team" data-ed="scope" ${d.scope === 'team' ? 'checked' : ''}>Whole team</label>
-      <label><input type="radio" name="scope" value="players" data-ed="scope" ${d.scope === 'players' ? 'checked' : ''}>Selected players only</label>
-      ${d.scope === 'players' ? pchk(d.playerIds, 'data-ed="pp"') : '<span class="mute" style="font-size:13px">Every player on the roster gets this plan on their day.</span>'}</div>` : ''}
-    <div class="ed-groups">${groups}</div>
-    <div class="row" style="margin:12px 0 18px"><button class="btn" data-act="ed-addg">Add column</button><span class="mute" style="font-size:13px">Columns are areas of the facility: Dome, Infield, Outfield, Cage 1, Cage 2 or Cage 3.</span></div>
-    <div class="grid2">
-      <label class="f"><span>Quote of the week (optional)</span><textarea id="ed-q" rows="2" data-ed="top" data-k="quote" placeholder="“It’s not that we have a short time…” — Seneca">${esc(d.quote)}</textarea></label>
-      ${!isT ? multiPick('inj', 'Injured (coaches only)', ros, d.injuredIds) + multiPick('lim', 'Limited (coaches only)', ros, d.limitedIds)
-        + (d.injured || d.limited ? `<p class="mute" style="font-size:13px;margin:0;grid-column:1/-1">Earlier note: ${esc([d.injured, d.limited].filter(Boolean).join(' · '))}</p>` : '') : ''}
-    </div>
-    <h3 class="sect" style="font-size:19px">Boxes</h3><p class="mute" style="margin:-4px 0 10px;font-size:13.5px">Add a tee routine, soft toss, front toss or your own list. Type a drill or pick one, then set the reps.</p>
-    <div class="bxgrid">${d.blocks.map((b, bi) => bi ? boxEditor(b, bi) : '').join('')}
-      <label class="f bxadd"><span>Add a box</span><select data-ed="addbox" id="addbox"><option value="">Choose…</option><option value="tee">Tee Routine</option><option value="soft">Soft Toss</option><option value="front">Front Toss</option><option value="custom">Custom box</option></select></label></div>
-`;
+    <details class="pdt" data-dt="warm" ${d.open.warm ? 'open' : ''}><summary>Warm Up <small>${d.blocks[0].items.filter(i => i.drill).length || 'No'} drills, top of the plan</small>${ICON.down}</summary>${boxEditor(d.blocks[0], 0)}</details>
+    <div class="ptip"><p class="mute">Type times like 530 or 5:30, or words like “After throwing”. Press Enter to jump to the next box.</p><span class="sp"></span>
+      ${d.shift ? `<div class="pshift" role="group" aria-label="Move every time"><b>Move every time</b><span class="pseg">${[[-1, '\u2212', 'Earlier'], [1, '+', 'Later']].map(([k, l, w]) => `<button class="btn sm" data-act="ed-sign" data-n="${k}" aria-pressed="${d.shift.sign === k}" aria-label="${w}" title="${w}">${l}</button>`).join('')}</span><input id="ed-shiftn" data-ed="shift" value="${esc(d.shift.n)}" inputmode="numeric" maxlength="4" autocomplete="off" enterkeyhint="done" aria-label="Minutes to move"><span>min</span><button class="btn sm pri" data-act="ed-shiftgo">Shift</button><button class="btn sm" data-act="ed-shift">Done</button></div>` : `<button class="btn sm" data-act="ed-shift">Shift times</button>`}</div>
+    <div class="pcs-grid">${d.groups.map((g, gi) => colEditor(g, gi, d, isT, pchk)).join('')}
+      <button class="pcadd" data-act="ed-addg">+ Add column</button></div>
+    <section class="pex"><p class="mute">Everything below is optional. Blank parts don't show on the plan.</p>
+      <label class="f"><span>Quote of the week</span><input id="ed-q" data-ed="top" data-k="quote" value="${esc(d.quote)}" maxlength="240"></label>
+      ${!isT ? `<div class="grid2">${multiPick('inj', 'Injured (coaches only)', ros, d.injuredIds) + multiPick('lim', 'Limited (coaches only)', ros, d.limitedIds)}</div>${d.injured || d.limited ? `<p class="mute" style="font-size:13px;margin:0">Earlier note: ${esc([d.injured, d.limited].filter(Boolean).join(' · '))}</p>` : ''}` : ''}
+      ${d.jobs.map((j, i) => `<div class="pjob"><input data-ed="job" data-i="${i}" data-k="j" value="${esc(j.j)}" placeholder="Practice job" aria-label="Job ${i + 1}" maxlength="60"><input data-ed="job" data-i="${i}" data-k="w" value="${esc(j.w)}" placeholder="Who" aria-label="Who does job ${i + 1}" maxlength="80"><button class="btn icon" data-act="ed-deljob" data-i="${i}" aria-label="Delete job ${i + 1}">${ICON.x}</button></div>`).join('')}
+      <button class="btn sm" style="justify-self:start" data-act="ed-addjob">+ Add job</button>
+      <details class="pdt" data-dt="boxes" ${d.open.boxes ? 'open' : ''}><summary>Routines and lists <small>${d.blocks.length - 1 || 'None'}${d.blocks.length > 1 ? '' : ' yet'}: tee routine, soft toss, front toss or your own</small>${ICON.down}</summary>
+        <div class="bxgrid">${d.blocks.map((b, bi) => bi ? boxEditor(b, bi) : '').join('')}
+        <label class="f bxadd"><span>Add a list</span><select data-ed="addbox" id="addbox"><option value="">Choose…</option><option value="tee">Tee Routine</option><option value="soft">Soft Toss</option><option value="front">Front Toss</option><option value="custom">Your own list</option></select></label></div></details>
+      ${!isT ? `<details class="pdt" data-dt="who" ${d.open.who ? 'open' : ''}><summary>Who is this plan for? <small>${d.scope === 'players' ? d.playerIds.length + ' selected' : 'Whole team'}</small>${ICON.down}</summary><div class="ed-scope">
+        <label><input type="radio" name="scope" value="team" data-ed="scope" ${d.scope === 'team' ? 'checked' : ''}>Whole team</label>
+        <label><input type="radio" name="scope" value="players" data-ed="scope" ${d.scope === 'players' ? 'checked' : ''}>Selected players only</label>
+        ${d.scope === 'players' ? pchk(d.playerIds, 'data-ed="pp"') : ''}</div></details>` : ''}
+    </section>`;
   const top = box.closest('.ov').scrollTop;
   box.innerHTML = `<div class="bh"><h2>${isT ? (d.id ? 'Edit template' : 'New template') : (d.id ? 'Edit plan' : 'New plan')}</h2><span class="sp"></span><button class="btn icon ghost" data-act="close" aria-label="Close">${ICON.x}</button></div>
     <div class="bb">${body}</div>
     <div class="bf">${!isT ? `<button class="btn" data-act="ed-astpl">Save as template</button>` : ''}<span class="sp"></span><button class="btn" data-act="close">Cancel</button><button class="btn pri" data-act="ed-save">${isT ? 'Save template' : 'Save plan'}</button></div>`;
-  box.closest('.ov').scrollTop = top;
+  box.closest('.ov').scrollTop = top; stashSoon();
 }
+const focusCell = (g, r, k) => document.querySelector(`#m-editor [data-ed="r"][data-g="${g}"][data-r="${r}"][data-k="${k}"]`)?.focus();
+function addRow(gi) { const g = S.draft.groups[gi], last = g.rows[g.rows.length - 1]; g.rows.push(newRow(last && !last.lbl && last.dur && isClock(g) ? addClk(last.time, last.dur) : '')); drawEditor(); const n = g.rows.length - 1; focusCell(gi, n, g.rows[n].time ? 'drill' : 'time'); }
+// Enter moves along the row, then to the next row (and adds one at the end)
+document.addEventListener('keydown', e => {
+  const el = e.target; if (e.key !== 'Enter' || e.isComposing || !S.draft || !el.dataset) return;
+  if (el.dataset.ed === 'shift') { e.preventDefault(); shiftGo(); return; }
+  if (el.dataset.ed === 'g' && el.dataset.k === 'name') { e.preventDefault(); focusCell(+el.dataset.g, 0, 'time'); return; }
+  if (el.dataset.ed !== 'r') return;
+  e.preventDefault(); const gi = +el.dataset.g, ri = +el.dataset.r, g = S.draft.groups[gi];
+  if (el.dataset.k === 'time') { focusCell(gi, ri, 'drill'); return; }
+  if (el.dataset.k === 'dur') { focusCell(gi, ri, 'notes'); return; }
+  if (ri === g.rows.length - 1) addRow(gi); else focusCell(gi, ri + 1, g.rows[ri + 1].lbl ? 'drill' : 'time');
+});
+document.addEventListener('toggle', e => { const k = e.target.dataset?.dt; if (k && S.draft) S.draft.open[k] = e.target.open; }, true);
 function boxEditor(b, bi) {
   const T = BOX[b.type] || BOX.custom, saved = [...(b.type === 'tee' ? BUILTIN_ROUTINES : []), ...S.routines.filter(r => r.type === b.type)];
   return `<div class="card bx ${b.type === 'warmup' ? 'warm' : ''}">
     <div class="bxh"><input value="${esc(b.title)}" placeholder="${esc(T.title || 'Box title')}" aria-label="Box title" data-ed="bt" data-b="${bi}">
-      ${b.type === 'warmup' ? '<span class="chip">Top of the plan</span>' : `<button class="btn icon sm" data-act="ed-delb" data-b="${bi}" aria-label="Remove box" data-confirm="Remove">${ICON.x}</button>`}</div>
+      ${b.type === 'warmup' ? '<span class="chip">Top of the plan</span>' : `<button class="btn icon sm" data-act="ed-delb" data-b="${bi}" aria-label="Remove list">${ICON.x}</button>`}</div>
     <div class="bxr bxhead"><span>Drill</span><span>Reps</span><span></span></div>
     ${b.items.map((i, ii) => `<div class="bxr"><input list="${T.list}" value="${esc(i.drill)}" class="${i.drillId && S.libById[i.drillId] ? 'linked' : ''}" placeholder="Type or pick" aria-label="Drill" data-ed="bi" data-b="${bi}" data-i="${ii}" data-k="drill">
       <input value="${esc(i.reps)}" placeholder="Reps" aria-label="Reps" data-ed="bi" data-b="${bi}" data-i="${ii}" data-k="reps">
@@ -656,12 +803,17 @@ function edInput(el) {
   switch (el.dataset.ed) {
     case 'top': d[k] = el.value; break;
     case 'g': d.groups[gi][k] = el.value; break;
+    case 'shift': { const v = el.value.trim(), sg = /^[-\u2212\u2013]/.test(v) ? -1 : /^\+/.test(v) ? 1 : 0; d.shift.n = v.replace(/\D/g, '');
+      if (sg) { d.shift.sign = sg; document.querySelectorAll('#m-editor [data-act="ed-sign"]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.n === sg)); }
+      if (el.value !== d.shift.n) el.value = d.shift.n; break; }
+    case 'job': d.jobs[+el.dataset.i][k] = el.value; break;
     case 'bt': d.blocks[+el.dataset.b].title = el.value; break;
     case 'gw': { const w = (d.groups[gi].work ||= {}); w[k] = el.value; if (k === 'drill') { const m = findDrillByName(el.value); w.drillId = m ? m.id : ''; } const n = document.getElementById('wsum' + gi); if (n) n.textContent = swNote(w); break; }
     case 'bi': { const it = d.blocks[+el.dataset.b].items[+el.dataset.i]; it[k] = el.value;
       if (k === 'drill') { const m = findDrillByName(el.value); it.drillId = m ? m.id : ''; el.classList.toggle('linked', !!m); } break; }
     case 'r': {
       const r = d.groups[gi].rows[ri]; r[k] = el.value;
+      if (k === 'time') el.closest('.pr').classList.toggle('long', longT(el.value));
       if (k === 'drill' && !r.lbl) { const m = findDrillByName(el.value); r.drillId = m ? m.id : ''; el.classList.toggle('linked', !!m); }
       break;
     }
@@ -670,8 +822,10 @@ function edInput(el) {
 function edChange(el) {
   const d = S.draft; if (!d) return;
   const ed = el.dataset.ed;
-  if (ed === 'team') { d.teamId = el.value; d.playerIds = []; d.injuredIds = []; d.limitedIds = []; d.groups.forEach(g => g.playerIds = []); drawEditor(); }
-  else if (ed === 'gsel') { d.groups[+el.dataset.g].name = el.value; }
+  if (ed === 'r') { if (el.dataset.k === 'time') { const g = d.groups[+el.dataset.g]; el.value = g.rows[+el.dataset.r].time = cellT(g, el.value); el.closest('.pr').classList.toggle('long', longT(el.value)); } }
+  else if (ed === 'g') { if (el.dataset.k !== 'name') drawEditor(); }
+  else if (ed === 'from') { if (el.value) startFrom(el.value); }
+  else if (ed === 'team') { d.teamId = el.value; d.playerIds = []; d.injuredIds = []; d.limitedIds = []; d.groups.forEach(g => g.playerIds = []); drawEditor(); }
   else if (ed === 'gwtype') { const g = d.groups[+el.dataset.g]; g.work = el.value ? {type: el.value} : {}; drawEditor(); }
   else if (ed === 'gw') { const w = (d.groups[+el.dataset.g].work ||= {}); w[el.dataset.k] = el.value; if (['field', 'pit', 'tool'].includes(el.dataset.k)) drawEditor(); }
   else if (ed === 'gwpos') {
@@ -694,27 +848,52 @@ function edChange(el) {
   else if (ed === 'pp' || ed === 'gp') {
     const arr = ed === 'pp' ? d.playerIds : (d.groups[+el.dataset.g].playerIds ||= []);
     const i = arr.indexOf(el.value); if (el.checked && i < 0) arr.push(el.value); if (!el.checked && i >= 0) arr.splice(i, 1);
-    const b = ed === 'gp' && document.querySelector(`[data-act="ed-gwho"][data-g="${el.dataset.g}"]`);
-    if (b) b.firstChild.textContent = (arr.length ? arr.length + ' players' : 'Everyone') + ' ';
   }
 }
-async function saveDraft(asTemplate) {
+let saving = false;
+async function saveDraft(asTemplate, ok) {
+  if (saving) return; saving = true;
+  try { await saveNow(asTemplate, ok || {}); } catch (e) { writeErr(e); } finally { saving = false; }
+}
+async function saveNow(asTemplate, okd) {
   const d = S.draft; if (!d) return;
   const clean = {title: (d.title || '').trim(), quote: (d.quote || '').trim(),
     blocks: (d.blocks || []).map(b => ({id: b.id, type: b.type, title: (b.title || '').trim(), items: b.items.filter(i => i.drill || i.reps).map(i => ({id: i.id, drill: (i.drill || '').trim(), drillId: i.drillId || '', reps: (i.reps || '').trim()}))})).filter(b => b.type === 'warmup' || b.items.length),
-    groups: d.groups.filter(g => (g.name || '').trim() || (g.work && g.work.type) || (g.rows || []).some(r => r.time || r.drill || r.notes)).map(g => ({id: g.id, name: (g.name || '').trim() || 'Group', label: g.label || '', work: g.work && g.work.type ? clone(g.work) : {}, playerIds: asTemplate ? [] : (g.playerIds || []),
-      rows: (g.rows || []).filter(r => r.time || r.drill || r.notes).map(r => ({id: r.id, time: r.time || '', drill: (r.drill || '').trim(), drillId: r.drillId || '', dur: r.dur || '', notes: (r.notes || '').trim(), lbl: !!r.lbl}))}))};
+    jobs: (d.jobs || []).map(j => ({j: (j.j || '').trim(), w: (j.w || '').trim()})).filter(j => j.j),
+    groups: d.groups.filter(colUsed).map(g => ({id: g.id, name: (g.name || '').trim(), head: (g.head || '').trim(), label: (g.label || '').trim(), work: g.work && g.work.type ? clone(g.work) : {}, playerIds: asTemplate ? [] : (g.playerIds || []),
+      rows: (g.rows || []).filter(r => r.time || r.drill || r.notes).map(r => ({id: r.id, time: r.lbl ? '' : cellT(g, r.time), drill: (r.drill || '').trim(), drillId: r.drillId || '', dur: r.dur || '', notes: (r.notes || '').trim(), lbl: !!r.lbl}))}))};
+  if (!clean.groups.length && !clean.blocks.some(b => b.items.length)) { toast('Add a column title or a row first.'); return; }
   if (asTemplate || d.mode === 'template') {
     const name = (d.tplName || d.title || '').trim();
     if (!name) { toast('Give the template a name.'); document.getElementById('ed-tn')?.focus(); return; }
     const id = d.mode === 'template' && d.id ? d.id : uid();
     const old = S.templates.find(x => x.id === id);
-    if (await put('templates', id, {...clean, name, desc: (d.tplDesc || '').trim(), createdBy: old?.createdBy || S.me})) { toast('Template saved for every coach.'); if (d.mode === 'template') closeTop(); }
+    if (await put('templates', id, {...clean, name, desc: (d.tplDesc || '').trim(), createdBy: old?.createdBy || S.me})) { toast('Template saved for every coach.'); if (d.mode === 'template') { dropDraft(d.did); closeTop(); } }
     return;
   }
   if (!d.teamId) { toast('Pick a team.'); return; }
   if (!d.date) { toast('Pick a date.'); return; }
   if (d.scope === 'players' && !d.playerIds.length) { toast('Check at least one player, or choose Whole team.'); return; }
+  const again = more => () => saveDraft(false, {...okd, ...more});
+  if (d.id && !okd.changed) {
+    const n = await newest(d.id); if (S.draft !== d) return;
+    if (n.error) { writeErr(n.error); return; }
+    if (!n.row) { askBar('Someone deleted this plan while you had it open.', 'Save it anyway', again({changed: true})); return; }
+    if ((n.row.updatedAt || 0) !== d.seen) {
+      const who = n.row.updatedBy === S.me ? 'You' : S.names[n.row.updatedBy] || 'Another coach';
+      askBar(`${who} changed this plan${who === 'You' ? ' somewhere else' : ''} at ${new Date(n.row.updatedAt).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'})}, after you opened it.`, 'Replace with mine', again({changed: true}),
+        who === 'You' ? 'Open the newer one' : 'Open theirs', () => { dropDraft(d.did); openNewest(n.row); });
+      return;
+    }
+  }
+  if (d.scope === 'team' && d.was !== [d.teamId, d.date, 'team'].join() && !okd.day) {
+    const n = await sameDay(d); if (S.draft !== d) return;
+    if (n.error) { writeErr(n.error); return; }
+    if (n.rows.length) {
+      askBar(`${teamById(d.teamId)?.name || 'This team'} already has ${n.rows.length > 1 ? n.rows.length + ' plans' : `a plan (${n.rows[0].title || 'Practice'})`} for ${fmtMed(d.date)}.`, n.rows.length > 1 ? 'Replace them' : 'Replace it', again({day: 'replace', gone: n.rows.map(p => p.id)}), 'Keep both', again({day: 'both'}));
+      return;
+    }
+  }
   const id = d.id || uid();
   const old = S.plans.find(x => x.id === id);
   const ok = await put('plans', id, {...clean, teamId: d.teamId, date: d.date, scope: d.scope, playerIds: d.scope === 'players' ? d.playerIds : [],
@@ -722,9 +901,13 @@ async function saveDraft(asTemplate) {
   const oldN = staffNote(id), has = n => (n.injuredIds || []).length || (n.limitedIds || []).length || n.injured || n.limited;
   const note = {injuredIds: d.injuredIds || [], limitedIds: d.limitedIds || [], injured: d.injured || '', limited: d.limited || '', teamId: d.teamId, date: d.date};
   if (ok && (has(note) || has(oldN))) await put('staffnotes', id, note);
+  if (!ok) { drawEditor(); return; }
+  let left = 0;
+  for (const x of okd.gone || []) { if (!await del('plans', x)) left++; else if (staffNote(x).id) await del('staffnotes', x); }
+  dropDraft(d.did);
   if (ok) {
     S.ui.date = d.date; S.ui.teamId = d.teamId; S.ui.planSub = 'today'; S.draft = null; closeTop();
-    toast(d.scope === 'players' ? 'Plan saved. Those players see it on their day.' : 'Plan saved. Every player on the roster sees it on their day.');
+    toast(left ? 'Plan saved, but the old one is still there. Delete it from this page.' : 'Plan saved.');
     go('plan');
   }
 }
@@ -776,7 +959,7 @@ function itemsOn(date) {
   const pls = S.plans.filter(p => p.date === date && p.teamId !== 'all' && okTeam(p.teamId) && (!me || p.scope !== 'players' || (p.playerIds || []).includes(me.id))).map(p => ({k:'plan', p, t: firstTime(p)}));
   return [...evs, ...pls].sort((a, b) => (a.t || '99').localeCompare(b.t || '99'));
 }
-const firstTime = p => (p.groups || []).flatMap(g => (g.rows || []).map(r => r.time)).filter(Boolean).sort()[0] || '';
+const firstTime = p => { const t = (p.groups || []).filter(isClock).flatMap(g => (g.rows || []).map(r => clkMin(r.time))).filter(x => x != null); if (!t.length) return ''; const m = Math.min(...t); return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
 function vSchedule() {
   const {y, m} = S.ui, ts = schedTeams();
   if (S.ui.schedTeam !== 'all' && !ts.find(t => t.id === S.ui.schedTeam)) S.ui.schedTeam = 'all';
@@ -974,8 +1157,8 @@ const HELP = [
    <p>Use the tabs to move around: <b>Practice Plan</b>, <b>Schedule</b>, <b>Drills</b>, <b>Resources</b> and <b>Help</b>. On a phone they sit along the bottom. The gear button holds your team, roster, past seasons and account.</p>`],
   ['phone','Put the app on your phone', `<ul><li><b>iPhone:</b> open the app in Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>. When you sign in, tap <b>Save Password</b> so your iPhone fills it in next time.</li><li><b>Android:</b> open the browser menu and tap <b>Install app</b> or <b>Add to Home screen</b>.</li></ul>`],
   ['access','Adding and removing coaches (admins)', `<ol><li>Open the gear button, then <b>Coaches</b>.</li><li>Enter the coach's name and email, pick their team and role, and tap <b>Add coach</b>.</li><li>New coaches sign in with the starter password <b>Legacybaseball</b> and must choose their own the first time.</li><li><b>Reset password</b> puts a coach back on the starter password. <b>Remove</b> ends their access right away.</li><li>Make someone an <b>Admin</b> with the role menu next to their name.</li></ol>`],
-  ['plan','Making a practice plan', `<ol><li>Go to <b>Practice Plan</b>, pick the team in the top bar and choose the day.</li><li>Tap <b>New plan</b>, or start from a template.</li><li>Fill in the <b>Warm Up</b> first. It shows at the top of the plan.</li><li>Each <b>column</b> is an area of the facility: Dome, Infield, Outfield, Cage 1, Cage 2 or Cage 3. Set its <b>type of work</b> (pitching, hitting, fielding or baserunning) and the drill list narrows to match.</li><li>Each <b>row</b> has a time, a drill, minutes and notes. Type a drill name and pick from the list, or tap the magnifier to browse the library. Drills from the library become video links.</li><li>Use <b>Add section label</b> for a heading inside a column, like Group 1. <b>Auto-fill times</b> sets each row's time from the row above plus its minutes.</li><li>Add a quote of the week, pick injured and limited players, and add boxes like a tee routine or soft toss.</li><li>Tap <b>Save plan</b>.</li></ol>`],
-  ['individual','Programming for one player or a few', `<ul><li><b>One column for some players:</b> in a team plan, tap <b>Everyone</b> on a column and check the players who do it.</li><li><b>A separate plan:</b> under <b>Who is this plan for?</b> choose <b>Selected players only</b>. Use it for arm care, a return-to-throw day or extra work.</li></ul>`],
+  ['plan','Making a practice plan', `<ol><li>Go to <b>Practice Plan</b>, pick the team in the top bar and choose the day.</li><li>Tap <b>New plan</b>. Use <b>Start from</b> to load a past plan or a template, or build from blank.</li><li>Type a <b>title</b> on each column: Individual, Team, Cage 1, anything you want. <b>Add column</b> adds one and the <b>X</b> deletes one.</li><li>Fill in the rows. Type times like <b>530</b> or <b>5:30</b>, or words like <b>After throwing</b>. Press Enter to jump to the next box, and it adds a row when you reach the end.</li><li>Tap <b>\u22ef</b> on a row for minutes, notes, the drill library, and to move or remove it. Drills from the library become video links.</li><li>Tap <b>\u22ef</b> on a column to move it, rename its headings (Innings or Pitches instead of Time), set its type of work, or pick who does it.</li><li><b>Auto-fill times</b> sets each time from the row above plus its minutes. <b>+ Label</b> adds a heading inside a column, like Group 1.</li><li>The <b>Warm Up</b>, quote, injured and limited players, practice jobs and routines are optional.</li><li><b>Shift times</b> moves every time in the plan: pick + for later or \u2212 for earlier, type the minutes and tap <b>Shift</b>. <b>Copy this column</b>, under a column's <b>\u22ef</b>, makes a second one to change.</li><li>Delete something by mistake? Tap <b>Undo</b> at the bottom.</li><li>Tap <b>Save plan</b>. If another coach changed the plan while you had it open, or the team already has a plan that day, the app asks before replacing anything.</li></ol><p>If the app closes before you save, your plan is kept on that phone or computer for two weeks. Tap <b>Continue</b> on the Practice Plan page.</p>`],
+  ['individual','Programming for one player or a few', `<ul><li><b>One column for some players:</b> in a team plan, tap <b>\u22ef</b> on a column and check the players who do it.</li><li><b>A separate plan:</b> under <b>Who is this plan for?</b> choose <b>Selected players only</b>. Use it for arm care, a return-to-throw day or extra work.</li></ul>`],
   ['pdf','Saving or printing a plan', `<p>Tap <b>Save as PDF</b> under any plan. On a computer, choose <b>Save as PDF</b> as the printer. On an iPhone, the print screen's <b>Share</b> button saves or sends the PDF. <b>Copy as text</b> pastes the plan into a text or email.</p>`],
   ['templates','Templates and past plans', `<p><b>Templates</b> hold a practice you run often. Save any plan as a template and every Legacy coach can use it. <b>All plans</b> lists every saved plan for your team, upcoming and past.</p>`],
   ['roster','Rosters', `<p>Open the gear button, then your team. Add players one at a time with positions, grad year and bats/throws, or paste a list with one player per line. Edit or remove players anytime.</p>`],
@@ -1182,8 +1365,9 @@ function closeTop() {
 // ---------- copy plan as text ----------
 function planText(p) {
   const t = teamById(p.teamId), lines = [`LEGACY BASEBALL · ${t?.name || ''}${p.title ? ' · ' + p.title : ''}`, fmtLong(p.date), ''];
-  for (const g of p.groups || []) { lines.push(`${(g.name || '').toUpperCase()}${workLine(g.work) ? ' · ' + workLine(g.work) : ''}`); for (const r of g.rows || []) lines.push(r.lbl ? `  ${r.drill}` : `  ${fmtT(r.time).padEnd(9)} ${r.drill}${r.dur ? ` (${r.dur} min)` : ''}${r.notes ? ' · ' + r.notes : ''}`); lines.push(''); }
+  for (const g of p.groups || []) { lines.push(`${(g.name || '').toUpperCase()}${workLine(g.work) ? ' · ' + workLine(g.work) : ''}`); for (const r of g.rows || []) lines.push(r.lbl ? `  ${r.drill}` : `  ${cellT(g, r.time).padEnd(9)} ${r.drill}${r.dur ? ` (${r.dur} min)` : ''}${r.notes ? ' · ' + r.notes : ''}`); lines.push(''); }
   for (const b of normBlocks(p.blocks)) { const its = b.items.filter(i => i.drill || i.reps); if (!its.length) continue; lines.push(`${(b.title || BOX[b.type].title || '').toUpperCase()}`, ...its.map(i => `  ${i.reps ? i.reps + ' ' : ''}${i.drill}`), ''); }
+  const jobs = (p.jobs || []).filter(j => j.j); if (jobs.length) lines.push('PRACTICE JOBS', ...jobs.map(j => `  ${j.j}${j.w ? ': ' + j.w : ''}`), '');
   if (p.quote) lines.push('Quote of the week: ' + p.quote);
   return lines.join('\n');
 }
@@ -1195,14 +1379,14 @@ addEventListener('hashchange', fromHash);
 
 // ---------- events ----------
 const ACT = {
-  close: () => closeTop(),
+  close: () => tryClose(),
   'demo-role': a => { S.demoRole = a.dataset.r; S.ui.viewAs = null; computeRole(); render(); },
   'exit-viewas': () => { S.ui.viewAs = null; render(); },
   plansub: a => { S.ui.planSub = a.dataset.k; if (S.ui.tab !== 'plan') go('plan'); else render(); },
   day: a => { const n = +a.dataset.n; S.ui.date = n === 0 ? today() : addDays(S.ui.date, n); render(); },
   'new-plan': () => { const t = curTeam(); if (!t) return; openEditor(newDraft(BUILTIN[3], t.id, S.ui.date)); },
   'plan-on': a => { const t = S.ui.schedTeam !== 'all' && canPlan(S.ui.schedTeam) ? teamById(S.ui.schedTeam) : myTeams().find(x => canPlan(x.id)); if (!t) return; S.ui.date = a.dataset.d; S.ui.teamId = t.id; openEditor(newDraft(BUILTIN[3], t.id, a.dataset.d)); },
-  'edit-plan': a => { const p = S.plans.find(x => x.id === a.dataset.id); if (!p) return; const d = newDraft(p, p.teamId, p.date); d.id = p.id; d.groups = clone(p.groups || []).map(g => ({...g, id: g.id || uid(), playerIds: g.playerIds || [], rows: (g.rows || []).map(r => ({...r, id: r.id || uid()}))})); d.quote = p.quote || ''; const sn = staffNote(p.id); d.injuredIds = [...(sn.injuredIds || [])]; d.limitedIds = [...(sn.limitedIds || [])]; d.injured = sn.injured || ''; d.limited = sn.limited || ''; openEditor(d); },
+  'edit-plan': a => { const p = S.plans.find(x => x.id === a.dataset.id); if (!p) return; openEditor(planDraft(p)); freshen(S.draft); },
   'dup-plan': a => { const p = S.plans.find(x => x.id === a.dataset.id); if (!p) return; const d = newDraft(p, p.teamId, S.ui.date === p.date ? addDays(p.date, 7) : S.ui.date); d.quote = p.quote || d.quote; openEditor(d); toast('Copy ready. Pick the new date, then save.'); },
   'del-plan': async a => { if (await del('plans', a.dataset.id)) { if (staffNote(a.dataset.id).id) await del('staffnotes', a.dataset.id); toast('Plan deleted.'); } },
   'copy-plan': async a => { const p = S.plans.find(x => x.id === a.dataset.id); if (!p) return; try { await navigator.clipboard.writeText(planText(p)); toast('Plan copied. Paste it into a text, email or doc.'); } catch { toast('Copying is blocked here. Select the plan and copy it instead.'); } },
@@ -1212,18 +1396,31 @@ const ACT = {
   'edit-tpl': a => { const tp = S.templates.find(x => x.id === a.dataset.id); if (!tp) return; const d = newDraft(tp, S.ui.teamId, S.ui.date); d.mode = 'template'; d.id = tp.id; d.tplName = tp.name; d.tplDesc = tp.desc || ''; d.quote = tp.quote || ''; openEditor(d); },
   'del-tpl': async a => { if (await del('templates', a.dataset.id)) toast('Template deleted.'); },
   // editor
-  'ed-addg': () => { const used = S.draft.groups.map(g => g.name); S.draft.groups.push({id: uid(), name: GROUP_OPTS.find(n => !used.includes(n)) || GROUP_OPTS[0], label: '', work: {}, playerIds: [], rows: [R(), R(), R()]}); drawEditor(); },
-  'ed-delg': a => { S.draft.groups.splice(+a.dataset.g, 1); drawEditor(); },
+  'ed-addg': () => { const g = S.draft.groups; g.push(newCol()); drawEditor(); document.querySelector(`#m-editor [data-ed="g"][data-k="name"][data-g="${g.length - 1}"]`)?.focus(); },
+  'ed-askyes': () => { const f = askYes; askYes = null; if (f) f(); },
+  'ed-askno': () => { askYes = null; drawEditor(); },
+  'ed-opt': a => { const g = S.draft.groups[+a.dataset.g]; S.draft.showOpt[g.id] = !S.draft.showOpt[g.id]; drawEditor(); },
+  'ed-more': a => { const r = S.draft.groups[+a.dataset.g].rows[+a.dataset.r]; r.x = !r.x; drawEditor(); if (r.x) focusCell(+a.dataset.g, +a.dataset.r, 'dur'); },
+  'ed-addjob': () => { S.draft.jobs.push({j: '', w: ''}); drawEditor(); [...document.querySelectorAll('#m-editor [data-ed="job"][data-k="j"]')].pop()?.focus(); },
+  'ed-deljob': a => cutItem(S.draft.jobs, +a.dataset.i, 'Job deleted.'),
+  'ed-delg': a => { const g = S.draft.groups[+a.dataset.g]; cutItem(S.draft.groups, +a.dataset.g, `Deleted ${(g.name || '').trim() || 'column'}.`); },
+  'ed-copyg': a => { const gs = S.draft.groups, i = +a.dataset.g, c = clone(gs[i]); c.id = uid(); c.name = c.name ? c.name + ' copy' : ''; c.rows.forEach(r => { r.id = uid(); r.x = false; }); S.draft.showOpt[gs[i].id] = false; gs.splice(i + 1, 0, c); drawEditor(); const el = document.querySelector(`#m-editor [data-ed="g"][data-k="name"][data-g="${i + 1}"]`); el?.focus(); el?.select(); },
+  undo: () => { const f = undoFn; undoFn = null; $('#toast').style.display = 'none'; if (f) f(); },
+  'ed-shift': () => { S.draft.shift = S.draft.shift ? null : {sign: 1, n: ''}; drawEditor(); document.getElementById('ed-shiftn')?.focus(); },
+  'ed-sign': a => { S.draft.shift.sign = +a.dataset.n; drawEditor(); document.getElementById('ed-shiftn')?.focus(); },
+  'ed-shiftgo': () => shiftGo(),
+  'draft-open': a => resumeDraft(a.dataset.id),
+  'draft-drop': a => { dropDraft(a.dataset.id); render(); },
+  'ed-askalt': () => { const f = askAlt; askYes = askAlt = null; if (f) f(); },
   'ed-mvg': a => { const g = S.draft.groups, i = +a.dataset.g, j = i + +a.dataset.n; if (j < 0 || j >= g.length) return; [g[i], g[j]] = [g[j], g[i]]; drawEditor(); },
-  'ed-gwho': a => { const g = S.draft.groups[+a.dataset.g]; S.draft.showWho[g.id] = !S.draft.showWho[g.id]; drawEditor(); },
-  'ed-addr': a => { const rows = S.draft.groups[+a.dataset.g].rows; const last = [...rows].reverse().find(r => r.time && !r.lbl); rows.push(R(last ? addMin(last.time, last.dur) : '', '', '')); drawEditor(); },
-  'ed-addl': a => { S.draft.groups[+a.dataset.g].rows.push(R('', '', '', '', true)); drawEditor(); },
-  'ed-delr': a => { S.draft.groups[+a.dataset.g].rows.splice(+a.dataset.r, 1); drawEditor(); },
+  'ed-addr': a => addRow(+a.dataset.g),
+  'ed-addl': a => { S.draft.groups[+a.dataset.g].rows.push(R('', '', '', '', true)); drawEditor(); focusCell(+a.dataset.g, S.draft.groups[+a.dataset.g].rows.length - 1, 'drill'); },
+  'ed-delr': a => cutItem(S.draft.groups[+a.dataset.g].rows, +a.dataset.r, 'Row deleted.'),
   'ed-mvr': a => { const rows = S.draft.groups[+a.dataset.g].rows, i = +a.dataset.r, j = i + +a.dataset.n; if (j < 0 || j >= rows.length) return; [rows[i], rows[j]] = [rows[j], rows[i]]; drawEditor(); },
-  'ed-auto': a => { const rows = S.draft.groups[+a.dataset.g].rows; let prev = null; for (const r of rows) { if (r.lbl) continue; if (prev && prev.time && prev.dur) r.time = addMin(prev.time, prev.dur); prev = r; } drawEditor(); toast('Times filled from the minutes column.'); },
-  'ed-delb': a => { if (+a.dataset.b > 0) S.draft.blocks.splice(+a.dataset.b, 1); drawEditor(); },
+  'ed-auto': a => { let prev = null, n = 0; for (const r of S.draft.groups[+a.dataset.g].rows) { if (r.lbl || !(r.drill || r.time || r.dur)) continue; const t = prev && prev.time && prev.dur ? addClk(prev.time, prev.dur) : ''; if (t && r.drill) { r.time = t; n++; } prev = r; } drawEditor(); toast(n ? 'Times filled.' : 'Tap ⋯ on each row to add minutes first.'); },
+  'ed-delb': a => { if (+a.dataset.b > 0) cutItem(S.draft.blocks, +a.dataset.b, 'List deleted.'); },
   'ed-addbi': a => { S.draft.blocks[+a.dataset.b].items.push({id: uid(), drill: '', drillId: '', reps: ''}); drawEditor(); },
-  'ed-delbi': a => { S.draft.blocks[+a.dataset.b].items.splice(+a.dataset.i, 1); drawEditor(); },
+  'ed-delbi': a => cutItem(S.draft.blocks[+a.dataset.b].items, +a.dataset.i, 'Drill deleted.'),
   'ed-saverout': async a => {
     const b = S.draft.blocks[+a.dataset.b], items = b.items.filter(i => i.drill).map(i => ({drill: i.drill.trim(), reps: (i.reps || '').trim()}));
     if (!items.length) { toast('Add at least one drill first.'); return; }
@@ -1293,13 +1490,14 @@ document.addEventListener('click', e => {
   }
   const f = ACT[a.dataset.act]; if (f) f(a, e);
 });
-document.addEventListener('click', e => { if (e.target.classList?.contains('ov')) closeTop(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && ov().length) closeTop(); });
+document.addEventListener('click', e => { if (e.target.classList?.contains('ov')) tryClose(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && ov().length) tryClose(); });
 
 let qT = 0;
 const debounce = fn => { clearTimeout(qT); qT = setTimeout(fn, 160); };
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.dataset.ed) stashSoon();
   if (el.dataset.ed) { if (el.type !== 'checkbox' && el.type !== 'radio' && el.tagName !== 'SELECT') edInput(el); return; }
   switch (el.dataset.on) {
     case 'prevq': S.ui.prevQ = el.value; debounce(render); break;
@@ -1311,7 +1509,8 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
-  if (el.dataset.ed) { if (el.type === 'checkbox' || el.type === 'radio' || el.tagName === 'SELECT') edChange(el); return; }
+  if (el.dataset.ed) stashSoon();
+  if (el.dataset.ed) { if (el.type === 'checkbox' || el.type === 'radio' || el.tagName === 'SELECT' || el.dataset.ed === 'r' || el.dataset.ed === 'g') edChange(el); return; }
   if (el.name === 'pos') { const d = el.closest('details'); d.querySelector('.msv').textContent = posSummary([...d.querySelectorAll('input:checked')].map(i => i.value)); return; }
   switch (el.dataset.on) {
     case 'team': S.ui.teamId = el.value; S.ui.viewAs = null; render(); break;
